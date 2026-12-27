@@ -8,7 +8,7 @@ const BINS = 24;                    // the blade load is tracked across its widt
 const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
 
 export class SnowField {
-  constructor(width = 64, length = 240, cell = 0.2) {
+  constructor(width = 64, length = 240, cell = 0.125) {
     this.W = width; this.L = length; this.c = cell;
     this.nx = Math.round(width / cell); this.nz = Math.round(length / cell);
     this.ox = -width / 2; this.oz = 0;
@@ -19,6 +19,7 @@ export class SnowField {
     this.groom = new Float32Array(n);      // -1 track marks, 0 rough, 1 corduroy
     this.dir = new Float32Array(n);        // heading the cell was groomed at
     this.when = new Float32Array(n);       // game hour it was tilled
+    this.fresh = new Float32Array(n);      // snow that has landed since the cell was last worked
     this.tex = new Float32Array(n * 4);    // what the GPU sees
     this.load = new Float32Array(BINS);    // cubic metres on the blade
     this.dirty = [];
@@ -68,10 +69,11 @@ export class SnowField {
   }
   deposit(x, z, vol, loose = 0.3) {
     if (vol <= 0) return;
-    const cells = [], c = this.c; let sum = 0;
+    const cells = [], c = this.c, seed = this.clod = ((this.clod || 0) + 1) % 997; let sum = 0;
     const [i0, j0, i1, j1] = this.rect(x - 0.55, z - 0.55, x + 0.55, z + 0.55);
     for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
-      const dx = this.ox + (i + 0.5) * c - x, dz = this.oz + (j + 0.5) * c - z, w = Math.max(0.02, 1 - (dx * dx + dz * dz) / 0.36);
+      const dx = this.ox + (i + 0.5) * c - x, dz = this.oz + (j + 0.5) * c - z, r = Math.sin((i >> 1) * 12.99 + (j >> 1) * 78.23 + seed) * 43758.5;
+      const w = Math.max(0.02, 1 - (dx * dx + dz * dz) / 0.36) * (0.35 + 1.3 * (r - Math.floor(r)));      // it lands in clods, not a smooth heap
       cells.push(j * this.nx + i, w); sum += w;
     }
     for (let q = 0; q < cells.length; q += 2) {
@@ -93,13 +95,13 @@ export class SnowField {
         if (load[b] > binCap * 1.35) return;
         const f = 1 + (l > 0 ? LOFT * l : 0), bite = l < -0.3 ? 0.35 : 1;
         const dm = Math.min(this.mass[k], Math.min(S - E, maxCut) / f * bite);
-        this.mass[k] -= dm; load[b] += dm * area; cut += dm * area;
+        this.mass[k] -= dm; load[b] += dm * area; cut += dm * area; this.fresh[k] = Math.max(0, this.fresh[k] - dm);
         if (dm > 0.006) { this.groom[k] = 0; this.loose[k] = l > 0 ? l * 0.6 : l * 0.9; }
       } else if (load[b] > 0) {
         const give = Math.min((E - S) / (1 + LOFT * 0.22), load[b] / area);
         if (give > 0.003) {
           this.loose[k] = (l * this.mass[k] + 0.22 * give) / (this.mass[k] + give);
-          this.mass[k] += give; load[b] -= give * area; fill += give * area; this.groom[k] = 0;
+          this.mass[k] += give; load[b] -= give * area; fill += give * area; this.groom[k] = 0; this.fresh[k] = 0;
         }
       }
     });
@@ -124,7 +126,7 @@ export class SnowField {
     if (!moving) return;
     for (const s of [-1.42, 1.42]) this.box(x - fz * s, z + fx * s, fx, fz, 0.6, -2, 2, k => {
       if (this.loose[k] > 0.03) this.loose[k] *= 0.9;
-      this.groom[k] = -1; this.dir[k] = dir;
+      this.groom[k] = -1; this.dir[k] = dir; this.fresh[k] *= 0.93;
     });
   }
 
@@ -136,14 +138,14 @@ export class SnowField {
     const c = this.c, nx = this.nx, mark = this._mark || (this._mark = new Uint8Array(this.mass.length));
     for (const k of ks) mark[k] = 1;
     for (const k of ks) this.loose[k] += (0.06 - this.loose[k]) * 0.4;
-    for (let it = 0; it < 3; it++) for (const k of ks) {
+    for (let it = 0; it < 6; it++) for (const k of ks) {
       if (mark[k + 1]) this.trade(k, k + 1, gx * c, 0.22);
       if (mark[k + nx]) this.trade(k, k + nx, gz * c, 0.22);
     }
     for (const k of ks) {
       mark[k] = 0;
       if (this.mass[k] < 0.05) { this.groom[k] = 0; continue; }
-      this.groom[k] = quality; this.dir[k] = dir; this.when[k] = hour;
+      this.groom[k] = quality; this.dir[k] = dir; this.when[k] = hour; this.fresh[k] = 0;
     }
   }
   trade(a, b, rise, rate) {              // rise = how much higher b should be than a
@@ -169,16 +171,30 @@ export class SnowField {
   }
 
   // Snowfall is laid down a band of rows at a time so a storm costs the same every frame.
-  storm(metresPerSecond, dt, bands = 60) {
-    const rows = Math.ceil(this.nz / bands), j0 = this.stormRow, j1 = Math.min(this.nz - 1, j0 + rows - 1), add = metresPerSecond * dt * bands;
-    for (let k = j0 * this.nx, e = (j1 + 1) * this.nx; k < e; k++) {
-      const l = this.loose[k];
+  // `weight` says where the wind drops more or less of it. With `wind` (metres per second),
+  // loose snow also hops downwind, out of exposed spots and into sheltered ones.
+  storm(metresPerSecond, dt, { bands = 60, weight = null, wind = null } = {}) {
+    const nx = this.nx, rows = Math.ceil(this.nz / bands), j0 = this.stormRow, j1 = Math.min(this.nz - 1, j0 + rows - 1), base = metresPerSecond * dt * bands;
+    let sum = 0, a = j0, b = j1;
+    for (let k = j0 * nx, e = (j1 + 1) * nx; k < e; k++) {
+      const l = this.loose[k], add = weight ? base * weight[k] : base;
       this.loose[k] = clamp((l * this.mass[k] + add * 6) / (this.mass[k] + add * 6 + 1e-6), -1, 0.95);
-      this.mass[k] += add;
+      this.mass[k] += add; this.fresh[k] += add; sum += add;
       this.groom[k] *= Math.max(0, 1 - add * 22);
     }
+    const speed = wind ? Math.hypot(wind[0], wind[1]) : 0;
+    if (speed > 4) {
+      const hop = 3 + (this.hop = ((this.hop || 0) * 5 + 3) % 16), di = Math.round(wind[0] / speed * hop), dj = Math.round(wind[1] / speed * hop), q = (speed - 4) * 0.0004 * dt * bands;
+      for (let j = Math.max(j0, -dj); j <= Math.min(j1, this.nz - 1 - dj); j++) for (let i = Math.max(0, -di), e = Math.min(nx, nx - di); i < e; i++) {
+        const k = j * nx + i, l = this.loose[k]; if (l < 0.2) continue;
+        const t = k + dj * nx + di, m = Math.min(this.mass[k] * 0.3, q * l * clamp(0.35 + (this.h(k) - this.h(t)) * 3, 0, 1));
+        this.loose[t] = (this.loose[t] * this.mass[t] + l * m) / (this.mass[t] + m || 1);
+        this.mass[k] -= m; this.mass[t] += m; this.fresh[t] += m; this.fresh[k] = Math.max(0, this.fresh[k] - m); this.groom[t] *= 1 - Math.min(1, m * 6);
+      }
+      a = Math.max(0, Math.min(j0, j0 + dj)); b = Math.min(this.nz - 1, Math.max(j1, j1 + dj));
+    }
     this.stormRow = j1 + 1 >= this.nz ? 0 : j1 + 1;
-    this.touch([0, j0, this.nx - 1, j1]);
-    return add * (j1 - j0 + 1) * this.nx * this.c * this.c;
+    this.touch([0, a, nx - 1, b]);
+    return sum * this.c * this.c;
   }
 }

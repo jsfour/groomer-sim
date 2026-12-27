@@ -68,6 +68,9 @@ export function makeField(L, state) {
       if (state === 'build') m += 2.5 * w;
       if (state === 'buried') { m += jumpShape(x, z); m += 0.55 + 0.3 * fbm(x / 3, z / 3) + 0.35 * Math.exp(-((z - 115) ** 2) / 40 - (x - 2) ** 2 / 12); l = 0.7; }
     }
+    if (state === 'storm') {               // blizzard night: smooth base, already under fresh snow
+      const add = 0.12 + 0.22 * fbm(x / 5 + z / 11, z / 3.4); m = 0.8 + (fbm(x * 0.4, z * 0.4) - 0.5) * 0.1 + add; l = 0.75; f.fresh[k] = add;
+    }
     if (state === 'worn') { l = Math.min(l, 0.15); }
     f.mass[k] = Math.max(0, m); f.loose[k] = Math.max(-1, l); f.dir[k] = 0; f.when[k] = 99;
   }
@@ -82,7 +85,7 @@ export function scoreRun(f, L, end = 30) {
   for (let z = L.z0; z < L.z1; z += step) for (let u = -L.half + 0.6; u < L.half - 0.6; u += step) {
     const x = L.centre(z) + u, k = f.index(x, z), g = f.groom[k]; n++;
     if (g > 0.45) { cov++; set += Math.min(1, Math.max(0, (end - f.when[k]) / 3)); }
-    const a = 6; rough += Math.min(1, Math.max(0, 1.2 - Math.abs(f.h(k) - (f.h(k - a) + f.h(k + a) + f.h(k - a * f.nx) + f.h(k + a * f.nx)) / 4) / 0.065));
+    const a = Math.round(1.2 / f.c); rough += Math.min(1, Math.max(0, 1.2 - Math.abs(f.h(k) - (f.h(k - a) + f.h(k + a) + f.h(k - a * f.nx) + f.h(k + a * f.nx)) / 4) / 0.065));
   }
   const spots = L.thin.map(([tx, tz, r]) => {
     let s = 0, c = 0; for (let a = -r * 0.5; a <= r * 0.5; a += 0.4) for (let b = -r * 0.5; b <= r * 0.5; b += 0.4) { s += Math.min(0.6, f.mass[f.index(L.centre(tz) + tx + a, tz + b)]); c++; }
@@ -90,6 +93,22 @@ export function scoreRun(f, L, end = 30) {
   });
   return { cover: cov / n, smooth: rough / n, set: cov ? set / cov : 0, spots };
 }
+// Blizzard night: a two-lane road down the run has to stay open for patrol.
+export const ROAD = 5.2;                   // half width
+export function stormWeight(L, f) {        // where the wind drops the snow: long tongues across the slope
+  const w = new Float32Array(f.nx * f.nz);
+  for (let j = 0, k = 0; j < f.nz; j++) for (let i = 0; i < f.nx; i++, k++) {
+    const x = f.ox + (i + 0.5) * f.c, z = f.oz + (j + 0.5) * f.c, t = fbm(x / 26 + z / 90 + 5, z / 9 - x / 40), e = fbm(x / 7, z / 2.6 + x / 9);
+    w[k] = 0.45 + 2.6 * ss(0.5, 0.78, t) + 0.5 * e;
+  }
+  return w;
+}
+export function scoreRoad(f, L) {          // share of the road with less than a hand's depth of new snow
+  let n = 0, ok = 0;
+  for (let z = L.z0; z < L.z1; z += 0.8) for (let u = -ROAD + 0.2; u < ROAD; u += 0.8) { n++; if (f.fresh[f.index(L.centre(z) + u, z)] < 0.1) ok++; }
+  return ok / n;
+}
+
 export function scoreJump(f, L) {
   let n = 0, ok = 0, low = 0, high = 0;
   for (let z = JUMP.z0 - 1; z < JUMP.lip; z += 0.3) for (let x = -JUMP.half + 0.2; x < JUMP.half; x += 0.3) {

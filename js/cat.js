@@ -2,10 +2,12 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { CAT } from './drive.js';
+import { noise } from './levels.js';
+import { grainy } from './detail.js';
 
 const std = (color, roughness = 0.6, metalness = 0, extra = {}) => new THREE.MeshStandardMaterial({ color, roughness, metalness, ...extra });
 export class CatModel {
-  constructor(screenTexture) {
+  constructor(screenTexture, detail) {
     const root = this.root = new THREE.Group(), body = this.body = new THREE.Group(); root.add(body);
     const red = std(0xd4321a, 0.32, 0.25), white = std(0xe9edf0, 0.4), black = std(0x15181b, 0.75), steel = std(0x79828a, 0.38, 0.8), rubber = std(0x0d0f11, 0.9),
       glass = new THREE.MeshPhysicalMaterial({ color: 0x0d1a24, roughness: 0.06, metalness: 0.3, transparent: true, opacity: 0.42, side: THREE.DoubleSide, depthWrite: false });
@@ -38,9 +40,9 @@ export class CatModel {
     for (const x of [-0.6, 0.6]) { const l = new THREE.Mesh(new THREE.CircleGeometry(0.06, 14), rear); l.position.set(x, cy + 1.62, -0.48); l.rotation.y = Math.PI; O.add(l); }
     this.beacon = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.08, 0.13, 12), new THREE.MeshBasicMaterial({ color: 0xff8a10 })); this.beacon.position.set(0, cy + 1.62, 0.1); O.add(this.beacon);
     for (const s of [-1, 1]) { rod([s * 1, cy + 1.2, 1.2], [s * 1.36, cy + 1.05, 1.4], 0.02, black, O); box(0.2, 0.42, 0.06, black, s * 1.4, cy + 0.86, 1.4, 0.03, O); }
-    this.spots = [[0.75, 1.0, 13, 0.66, 110, true], [-0.75, -1.0, 13, 0.66, 110, false], [0, 0, 34, 0.4, 420, false]].map(([x, tx, tz, a, i, sh]) => {
+    this.low = 1; this.spots = [[0.75, 1.0, 13, 0.66, 110, true], [-0.75, -1.0, 13, 0.66, 110, false], [0, 0, 34, 0.4, 420, false]].map(([x, tx, tz, a, i, sh]) => {
       const s = new THREE.SpotLight(0xfff0d8, i, 120, a, 0.75, 1.9); s.base = i; s.position.set(x, cy + 1.62, 1.8); s.target.position.set(tx * 2.6, -2, tz); if (sh) { s.castShadow = true; s.shadow.mapSize.set(1024, 1024); s.shadow.camera.near = 1.2; s.shadow.camera.far = 60; s.shadow.bias = -0.0004; s.shadow.normalBias = 0.04; } body.add(s, s.target); return s; });
-    const rs = new THREE.SpotLight(0xf4f2ff, 60, 50, 0.85, 0.8, 1.9); rs.base = 60; rs.position.set(0, cy + 1.6, -3.3); rs.target.position.set(0, -1.6, -9); body.add(rs, rs.target); this.spots.push(rs);
+    const rs = new THREE.SpotLight(0xf4f2ff, 34, 50, 0.85, 0.8, 1.7); rs.base = 34; rs.position.set(0, cy + 1.6, -3.3); rs.target.position.set(0, -1.6, -9); body.add(rs, rs.target); this.spots.push(rs);
 
     const deck = new THREE.PointLight(0xffe2c0, 5, 7, 1.8); deck.base = 5; deck.position.set(0, cy + 2.3, -2.6); body.add(deck); this.spots.push(deck);
 
@@ -69,7 +71,9 @@ export class CatModel {
     for (const x of [-1.2, -0.4, 0.4, 1.2]) box(0.07, 0.8, 0.12, black, x, 0.5, -0.18, 0.01, B);
     this.arms = [-0.6, 0.6].map(x => [x, rod([x, 0, 0], [x, 1, 0], 0.075, red, root), rod([x * 0.6, 0, 0], [x * 0.6, 1, 0], 0.045, steel, root)]);
     // The load carried in front of the blade
-    this.moundN = 24; const mg = new THREE.BufferGeometry(); mg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(25 * 7 * 3), 3)); const mi = []; for (let i = 0; i < 24; i++) for (let k = 0; k < 6; k++) { const a = i * 7 + k; mi.push(a, a + 1, a + 7, a + 1, a + 8, a + 7); } mg.setIndex(mi); this.mound = new THREE.Mesh(mg, std(0xeef3f8, 0.9, 0, { side: THREE.DoubleSide })); this.mound.receiveShadow = true; this.mound.frustumCulled = false; B.add(this.mound);
+const MA = this.moundA = 56, MZ = this.moundZ = 14, mg = new THREE.BufferGeometry(), mi = []; mg.setAttribute('position', new THREE.BufferAttribute(new Float32Array((MA + 1) * (MZ + 1) * 3), 3));
+    for (let i = 0; i < MA; i++) for (let k = 0; k < MZ; k++) { const a = i * (MZ + 1) + k; mi.push(a, a + 1, a + MZ + 1, a + 1, a + MZ + 2, a + MZ + 1); } mg.setIndex(mi); mg.computeVertexNormals();
+    this.rolled = { value: 0 }; this.mound = new THREE.Mesh(mg, grainy(std(0xe9eff6, 0.85, 0, { side: THREE.DoubleSide }), detail, { size: 1.1, amount: 0.5, roll: this.rolled })); this.mound.receiveShadow = this.mound.castShadow = true; this.mound.frustumCulled = false; B.add(this.mound);
 
     // Tiller: housing, spinning cutter, rubber comb
     const T = this.tiller = new THREE.Group(); root.add(T); const w = CAT.tiller * 2 - 0.1; box(w, 0.3, 0.55, black, 0, 0.42, 0, 0.1, T); box(w * 0.98, 0.07, 0.3, red, 0, 0.6, 0.02, 0.03, T);
@@ -91,13 +95,19 @@ export class CatModel {
       for (let i = 0; i < N; i++) { const [y, z, a] = this.at(i / N * this.per + this.roll[s]); this.m4.compose(this.v3.set(side * 1.42, y + 0.02, z), this.q.setFromEuler(this.e.set(a, 0, 0)), this.one); this.bars.setMatrixAt(s * N + i, this.m4); } }
     this.bars.instanceMatrix.needsUpdate = true; for (const w of this.wheels) w.rotation.x += d.v * dt / 0.33;
     this.wheel.rotation.z = -d.turn * 1.8; this.stick.rotation.x = -d.v * 0.03; this.stick.rotation.z = d.angle * 0.4;
-    const P = this.mound.geometry.attributes.position, L = d.f.load, per = CAT.blade * 2 / 24; let any = 0;
-    for (let i = 0; i <= 24; i++) { const l = ((L[Math.max(0, i - 1)] + L[Math.min(23, i)]) / 2) / per, r = Math.min(1.05, Math.sqrt(l * 1.5)); any += l; const x = CAT.blade - i * per;   // +x is left, bin 0 is left
-      for (let k = 0; k < 7; k++) { const t = k / 6, n = Math.sin(i * 2.3 + k * 4.1 + d.travelled * 2) * 0.05 * r; P.setXYZ(i * 7 + k, x, Math.max(-0.05, (1 - t * t) * r * 0.95 + n), -0.06 + t * r * 1.15 + Math.abs(x) ** 4 * 0.006 + n); } }
-    P.needsUpdate = true; this.mound.geometry.computeVertexNormals(); this.mound.visible = any > 0.15;
+    // The pile: height follows the load across the blade, with clods that roll over as it is pushed
+    const P = this.mound.geometry.attributes.position, L = d.f.load, A = this.moundA, Z = this.moundZ, bins = L.length, wide = CAT.blade * 2; let any = 0; this.rolled.value = d.travelled * 0.8 % 100;
+    for (let i = 0; i <= A; i++) {
+      const u = i / A, q = Math.min(bins - 1.001, Math.max(0, u * bins - 0.5)), b = q | 0, l = (L[b] + (L[b + 1] - L[b]) * (q - b)) / (wide / bins), x = CAT.blade - u * wide, end = Math.min(1, Math.min(u, 1 - u) * 11), r = Math.min(1.12, Math.sqrt(l * 1.55)) * Math.sqrt(end); any += l;
+      for (let k = 0; k <= Z; k++) {
+        const t = k / Z, roll = d.travelled * 1.3 - t * 1.6, n = (noise(x * 2.6 + 40, roll * 2 + 90) - 0.5) * 0.34 + (noise(x * 7 + 9, roll * 6 + 50) - 0.5) * 0.16, w = r * Math.min(1, t * 4 + 0.3) * (1 - t ** 6);
+        P.setXYZ(i * (Z + 1) + k, x, (1 - t ** 1.7) * r * 0.98 - t * 0.1 + n * w, 0.02 + (t ** 0.85) * r * 1.3 + (Math.abs(x) > 1.75 ? (Math.abs(x) - 1.75) * 0.5 : 0) + n * w * 0.8);
+      }
+    }
+    P.needsUpdate = true; this.mound.geometry.computeVertexNormals(); this.mound.visible = any > 0.6;
     this.beacon.material.color.setRGB(...(Math.sin(time * 7) > 0.2 ? [6, 2.4, 0.2] : [0.5, 0.2, 0.03]));
   }
-  setLights(k) { for (const s of this.spots) { s.intensity = s.base * k; } this.lamps.forEach(l => l.color.copy(this.lampBase).multiplyScalar(0.12 + 0.88 * k)); }
+  setLights(k, low = false) { this.spots.forEach((s, i) => { s.intensity = s.base * k * (low ? [0.75, 0.75, 0.04, 0.6, 1][i] : 1); }); this.lamps.forEach(l => l.color.copy(this.lampBase).multiplyScalar(0.12 + 0.88 * k)); }
   cabView(on) { this.inside.visible = on; this.outside.visible = !on; this.roof.visible = true; for (const g of this.glass) g.visible = !on; }
 }
 

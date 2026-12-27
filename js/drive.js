@@ -91,7 +91,7 @@ export class Ride {
     if (!this.air) {
       const v = this.speed, k = this.f.index(this.x, this.z), loose = Math.max(0, this.f.loose[k]), bare = this.f.mass[k] < 0.08;
       const an = g * ny; this.vx += nx * an * dt; this.vy += (ny * an - g) * dt; this.vz += nz * an * dt;
-      const drag = (0.05 + loose * 0.16 + (bare ? 0.7 : 0) + this.brake * 0.55 + Math.abs(this.lean) * 0.07) * g * ny + (inp.tuck ? 0.0028 : 0.0042) * v * v, s = Math.max(0, 1 - drag * dt / Math.max(v, 0.5));
+      const drag = (0.05 + loose * 0.09 + (bare ? 0.7 : 0) + this.brake * 0.55 + Math.abs(this.lean) * 0.07) * g * ny + (inp.tuck ? 0.0028 : 0.0042) * v * v, s = Math.max(0, 1 - drag * dt / Math.max(v, 0.5));
       this.vx *= s; this.vy *= s; this.vz *= s;
       const a = this.lean * dt * 9 / Math.max(5, v), ca = Math.cos(a), sa = Math.sin(a), vx = this.vx; this.vx = vx * ca + this.vz * sa; this.vz = this.vz * ca - vx * sa;
       const dot = this.vx * nx + this.vy * ny + this.vz * nz; this.vx -= dot * nx; this.vy -= dot * ny; this.vz -= dot * nz;
