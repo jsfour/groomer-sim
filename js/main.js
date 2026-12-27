@@ -1,0 +1,265 @@
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { ELK, CINDER, JUMP, makeField, scoreRun, scoreJump } from './levels.js';
+import { Drive, Ride, CAT } from './drive.js';
+import * as S from './scene.js';
+import { CatModel, Rider } from './cat.js';
+import { Snowfall, Spray, lightCone } from './fx.js';
+import { Sound } from './audio.js';
+
+const $ = id => document.getElementById(id), clamp = (v, a, b) => v < a ? a : v > b ? b : v, lerp = (a, b, t) => a + (b - a) * t, money = v => '$' + Math.round(v).toLocaleString('en-US'), pct = v => Math.round(v * 100) + '%';
+const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const NIGHT = 480, BLADE = 2600, HAUL = 300, SAVE = 'nightcat1';
+
+const renderer = new THREE.WebGLRenderer({ canvas: $('view'), antialias: false, powerPreference: 'high-performance' });
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap; renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.05;
+const cam = new THREE.PerspectiveCamera(58, 1, 0.08, 2400), rt = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: 4 });
+const composer = new EffectComposer(renderer, rt), rp = new RenderPass(new THREE.Scene(), cam), bloom = new UnrealBloomPass(new THREE.Vector2(4, 4), 0.42, 0.65, 1.0); composer.addPass(rp); composer.addPass(bloom); composer.addPass(new OutputPass());
+let quality = Math.min(devicePixelRatio || 1, 1.75);
+function resize() { const w = innerWidth, h = innerHeight; cam.aspect = w / h; cam.updateProjectionMatrix(); renderer.setPixelRatio(quality); renderer.setSize(w, h, false); composer.setPixelRatio(quality); composer.setSize(w, h); if (W) W.fall.U.px.value = W.spray.U.px.value = h * quality / 900; }
+
+const screen = document.createElement('canvas'); screen.width = 256; screen.height = 192; const sx = screen.getContext('2d'), screenTex = new THREE.CanvasTexture(screen); screenTex.colorSpace = THREE.SRGBColorSpace;
+const near = document.createElement('canvas'); near.width = 96; near.height = 72; const nx = near.getContext('2d'), nImg = nx.createImageData(96, 72), stx = $('strip').getContext('2d'), sImg = stx.createImageData(64, 240);
+
+const G = { mode: 'title', cash: 1000, blade: false, day: 1, storm: null, time: 0, sun: 0, cam: 'chase', orbit: 0, tilt: 0, zoom: 1, t: 0, nights: 0, log: [], paused: false };
+const snd = new Sound(), catModel = new CatModel(screenTex), rider = new Rider();
+let W = null, D = null, R = null, job = null, score = null;
+
+// ---------- world ----------
+function build(L, state) {
+  if (W) { W.scene.remove(catModel.root, rider.root); W.U.uSnow.value.dispose(); W.U.uGround.value.dispose(); W.own.forEach(m => { m.traverse(o => { o.geometry?.dispose(); }); }); }
+  const scene = new THREE.Scene(), f = makeField(L, state), U = S.snowUniforms(f, renderer), mat = S.snowMaterial(U), mesh = new S.SnowMesh(f, mat), sky = S.sky(), far = S.farTerrain(L, f), rg = S.ranges(L.seed), tr = S.trees(L), lf = S.lift(L), po = S.poles(L), fall = new Snowfall(), spray = new Spray();
+  scene.fog = new THREE.FogExp2(0x0a1426, 0.0032);
+  const hemi = new THREE.HemisphereLight(0x8fb2e6, 0x223044, 0.3), moon = new THREE.DirectionalLight(0xa9c4f5, 0.55); moon.castShadow = true; moon.shadow.mapSize.set(2048, 2048); const sc = moon.shadow.camera; sc.left = sc.bottom = -48; sc.right = sc.top = 48; sc.near = 10; sc.far = 260; moon.shadow.bias = -0.0006; moon.shadow.normalBias = 0.12;
+  const cones = [0.75, -0.75].map(x => { const c = lightCone(); c.position.set(x, 3.28, 1.25); c.rotation.set(0.2, x * 0.12, 0); catModel.body.add(c); return c; });
+  if (W) W.cones.forEach(c => catModel.body.remove(c));
+  scene.add(mesh.group, sky, far, rg, tr, lf, po, fall.mesh, spray.mesh, hemi, moon, moon.target, catModel.root, rider.root);
+  let ghost = null; if (L === CINDER) { ghost = new S.Ghost(L, f); scene.add(ghost.mesh); }
+  W = { L, f, U, mat, mesh, sky, rg, lf, fall, spray, hemi, moon, cones, ghost, scene, snowing: 0, stormRate: 0, own: [mesh.group, sky, far, rg, tr, lf, po, fall.mesh, spray.mesh] }; rp.scene = scene; rider.root.visible = false; catModel.root.visible = true; resize(); sun(0);
+}
+const C = (a, b, t) => new THREE.Color(a).lerp(new THREE.Color(b), t);
+function sun(d) {                                   // 0 is deep night, 1 is first light on the slope
+  G.sun = d; const w = W, over = w.snowing; w.sky.U.uDay.value = w.U.uDay.value = w.fall.U.day.value = d; w.sky.U.uCloud.value = Math.min(1, over * 1.3);
+  w.moon.color.copy(C(0xa9c4f5, 0xffc9a0, d)); w.moon.intensity = lerp(0.62 * (1 - over * 0.7), 3.6, d); w.hemi.color.copy(C(0x7ea2dc, 0x9fc0f2, d)); w.hemi.groundColor.copy(C(0x1c2a42, 0x8d95ac, d)); w.hemi.intensity = lerp(0.42, 1.35, d);
+  w.scene.fog.color.copy(C(0x0a1426, 0xd9b3b0, d)); w.scene.fog.density = lerp(0.003 + over * 0.012, 0.0014, d);
+  const k = 0.55; w.rg.mats.forEach((m, i) => m.color.copy(C([0x3b4c70, 0x2f3f61, 0x26344f][i], [0xf2c3bd, 0xd6b2bd, 0xa7a5c2][i], d)).multiplyScalar(lerp(k, 1, d))); w.rg.mats.forEach(m => { m.emissive.copy(m.color); m.emissiveIntensity = lerp(0.34, 0.45, d); });
+  catModel.setLights(1 - d); w.cones.forEach(c => { c.material.uniforms.k.value = (0.011 + over * 0.06) * (1 - d); }); w.lf.glow.color.setRGB(lerp(3.2, 0.9, d), lerp(1.9, 0.7, d), lerp(0.8, 0.5, d)); w.fall.U.on.value = 1 - d;
+  w.spray.U.col.value.copy(C(0x8796ab, 0xffffff, d)); 
+}
+
+// ---------- input ----------
+const K = {}, touch = { x: 0, y: 0 }, held = {};
+addEventListener('keydown', e => {
+  if (e.metaKey || e.ctrlKey || e.altKey) return; const k = e.code; if (/^(Arrow|Space|Enter|NumpadEnter)/.test(k) && !$('hud').hidden && !G.paused) e.preventDefault();
+  if (e.repeat) return; K[k] = 1; if ($('hud').hidden) return;
+  if (k === 'KeyP' || k === 'Escape') pause(); if (G.paused) return;
+  if (k === 'KeyF') bladeKey(); if (k === 'Space' || k === 'KeyT') tillKey(); if (k === 'KeyC') camKey(); if (k === 'KeyG' && D) { D.assist = !D.assist; hint(D.assist ? 'Blade assist on: it follows the slope for you' : 'Blade assist off: the blade moves with the cat', 3); }
+  if (k === 'KeyM') { snd.mute(!snd.muted); hint(snd.muted ? 'Sound off' : 'Sound on', 1.5); } if (k === 'Enter') endKey();
+});
+addEventListener('keyup', e => { K[e.code] = 0; }); addEventListener('blur', () => { for (const k in K) K[k] = 0; });
+const bladeKey = () => { if (G.mode === 'night') { D.want = D.want > 0.3 ? 0 : 0.7; G.did.blade = 1; } };
+const tillKey = () => { if (G.mode === 'night') { D.till = !D.till; G.did.till = 1; } else if (G.mode === 'ride') held.pop = 1; };
+const camKey = () => { G.cam = G.cam === 'chase' ? 'cab' : 'chase'; G.orbit = G.tilt = 0; G.snap = 1; };
+const endKey = () => { if (G.mode === 'night') askEnd(); else if (G.mode === 'ride') finishRide(); };
+let drag = null; const view = $('view');
+view.addEventListener('pointerdown', e => { drag = [e.clientX, e.clientY]; view.setPointerCapture(e.pointerId); }); view.addEventListener('pointermove', e => { if (!drag) return; G.orbit -= (e.clientX - drag[0]) * 0.006; G.tilt = clamp(G.tilt + (e.clientY - drag[1]) * 0.004, -0.35, 0.9); drag = [e.clientX, e.clientY]; G.still = 0; }); view.addEventListener('pointerup', () => { drag = null; });
+view.addEventListener('wheel', e => { e.preventDefault(); G.zoom = clamp(G.zoom * (1 + Math.sign(e.deltaY) * 0.08), 0.6, 2.2); }, { passive: false });
+$('bCam').onclick = e => { camKey(); e.target.blur(); }; $('bPause').onclick = e => { pause(); e.target.blur(); }; $('bEnd').onclick = e => { endKey(); e.target.blur(); };
+{ const p = $('pad'), n = p.firstElementChild, mv = e => { const r = p.getBoundingClientRect(); touch.x = clamp((e.clientX - r.left - 66) / 50, -1, 1); touch.y = clamp((e.clientY - r.top - 66) / 50, -1, 1); n.style.transform = `translate(${touch.x * 40}px,${touch.y * 40}px)`; };
+  p.onpointerdown = e => { p.setPointerCapture(e.pointerId); mv(e); p.onpointermove = mv; }; p.onpointerup = p.onpointercancel = () => { p.onpointermove = null; touch.x = touch.y = 0; n.style.transform = ''; };
+  for (const b of document.querySelectorAll('#tb button')) { const k = b.dataset.k; b.onpointerdown = () => { if (k === 'blade') bladeKey(); else if (k === 'till') tillKey(); else held[k] = 1; }; b.onpointerup = b.onpointerleave = () => { if (k === 'up' || k === 'down') held[k] = 0; }; } }
+let padPrev = [];
+function input() {
+  const i = { go: (K.KeyW ? 1 : 0) - (K.KeyS ? 1 : 0), steer: (K.KeyA ? 1 : 0) - (K.KeyD ? 1 : 0), blade: (K.ArrowUp || held.up ? 1 : 0) - (K.ArrowDown || held.down ? 1 : 0), angle: (K.ArrowRight ? 1 : 0) - (K.ArrowLeft ? 1 : 0), slow: K.ShiftLeft || K.ShiftRight, brake: K.KeyS, tuck: K.KeyW, pop: held.pop };
+  if (Math.abs(touch.x) > 0.15) i.steer -= touch.x; if (Math.abs(touch.y) > 0.2) i.go -= touch.y; if (touch.y > 0.5) i.brake = 1;
+  const g = navigator.getGamepads?.()[0]; if (g) { const b = n => g.buttons[n]?.value || 0, hit = n => b(n) > 0.5 && !padPrev[n]; if (Math.abs(g.axes[0]) > 0.12) i.steer -= g.axes[0]; i.go += b(7) - b(6); i.blade += b(5) - b(4); if (Math.abs(g.axes[2]) > 0.2) i.angle += g.axes[2]; if (hit(0)) tillKey(); if (hit(2)) bladeKey(); if (hit(3)) camKey(); if (b(6) > 0.4) i.brake = 1; if (b(7) > 0.4) i.tuck = 1; padPrev = g.buttons.map(q => q.value > 0.5); }
+  i.go = clamp(i.go, -1, 1); i.steer = clamp(i.steer, -1, 1); held.pop = 0; return i;
+}
+
+// ---------- messages ----------
+let hintT = 0; function hint(h, s = 0) { if ($('hint').innerHTML !== h) $('hint').innerHTML = h; hintT = s; }
+let radT = 0; const queue = []; function radio(who, what) { queue.push([who, what]); }
+function radios(dt) { radT -= dt; if (radT < 0) { $('radio').classList.remove('on'); if (radT < -0.5 && queue.length) { const [a, b] = queue.shift(); $('radio').children[0].textContent = a; $('radio').children[1].textContent = b; $('radio').classList.add('on'); radT = 4 + b.length * 0.055; snd.radio(); } } }
+
+// ---------- jobs ----------
+const JOBS = {
+  elk1: { L: ELK, state: 'worn', name: 'Elk Hollow: main run', pay: 2400, talk: [[2, 'Dispatch', 'Lifts are closed and patrol has swept. The run is yours until six.'], [80, 'Dispatch', 'Three spots on that run are down to dirt. There is snow piled along both edges if you want to push it in.'], [230, 'Snowmaking', 'Clear and cold up top. Anything you till before three will set up hard.'], [360, 'Dispatch', 'Two hours to opening. Finish what you have started.']] },
+  elk2: { L: ELK, state: 'worn', name: 'Elk Hollow: second night', pay: 1700, talk: [[2, 'Dispatch', 'Back again? Good. Forecast says snow somewhere after midnight.'], [300, 'Dispatch', 'Anything you tilled before the snow is getting buried. Save a pass for the end if you can.']] },
+  build: { L: CINDER, state: 'build', name: 'Cinder Peak: build the jump', pay: 3600, talk: [[2, 'Park crew', 'Landing is done. The takeoff is all yours. There is a pile of snow waiting just below you.'], [70, 'Park crew', 'The blade follows the design on its own when it is down. You just bring it snow.'], [240, 'Park crew', 'Do not forget the run-in. Riders need speed, so till it flat.']] },
+  buried: { L: CINDER, state: 'buried', name: 'Cinder Peak: dig out the jump', pay: 4400, talk: [[2, 'Park crew', 'Two feet overnight. The jump is under there somewhere.'], [60, 'Park crew', 'Push the new snow off the end or out to the sides. The blade will stop at the design.'], [240, 'Park crew', 'Till the run-in too, or nobody will reach the landing.']] },
+  free: { L: ELK, state: 'worn', name: 'Free groom', pay: 0, talk: [[2, 'Dispatch', 'No clock tonight. Enjoy it.']] },
+};
+const elk = () => job.L === ELK;
+function goals() {
+  const s = score; return elk() ? [['Corduroy', s.cover, 0.85], ['Bare spots filled', s.spots.reduce((a, b) => a + b, 0) / 3, 0.9], ['Smoothness', s.smooth, 0.7]] : [['Takeoff on design', s.shape, 0.85], ['Run-in tilled', s.runIn, 0.8]];
+}
+const grade = () => elk() ? clamp(0.45 * Math.min(1, score.cover / 0.92) + 0.27 * goals()[1][1] + 0.18 * Math.min(1, score.smooth / 0.8) + 0.1 * score.set, 0, 1) : clamp(0.72 * Math.min(1, score.shape / 0.92) + 0.28 * Math.min(1, score.runIn / 0.9), 0, 1);
+const rescore = () => { score = elk() ? scoreRun(W.f, W.L, 30) : scoreJump(W.f, W.L); };
+
+function startNight(id) {
+  job = JOBS[id]; G.job = id; build(job.L, job.state); G.time = 0; G.mode = 'night'; G.did = {}; G.said = 0; G.cam = 'chase'; G.orbit = G.tilt = 0; G.zoom = 1; G.snap = 1; queue.length = 0; radT = 0; W.fell = 0;
+  D = new Drive(W.f, W.L, job.L === ELK ? { x: ELK.centre(12) - 10.3, z: 12 } : { x: 0, z: id === 'build' ? 62 : 92, park: true }); D.want = D.offset = 0.7;
+  G.snowAt = id === 'elk2' && G.storm !== 'miss' ? 180 : id === 'buried' ? 0 : id === 'build' ? 330 : 1e9; G.snowAmt = id === 'elk2' ? 0.75 : id === 'buried' ? 0.18 : 0.2;
+  W.snowing = 0; sun(0); rescore(); $('jobName').textContent = job.name; $('gauges').hidden = $('strip').hidden = false; $('bEnd').textContent = 'End shift'; $('bCam').hidden = false; show(null); $('hud').hidden = false; view.focus?.();
+}
+const hour = () => 22 + G.time / 60, clockText = h => { h = ((h % 24) + 24) % 24; const m = Math.floor(h * 60 + 0.01); return String(m / 60 | 0).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0'); };
+function teach() {
+  if (hintT > 0) return; const d = G.did, k = matchMedia('(pointer:coarse)').matches; if (k) return hint('');
+  if (D.travelled < 3) return hint('Drive with <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>');
+  if (!d.blade) return hint('Lower the blade with <kbd>F</kbd>');
+  if (elk() && !d.till) return hint('Start the tiller with <kbd>Space</kbd> to lay corduroy behind you');
+  if (!d.trim && elk() && D.travelled > 60) { if (K.ArrowDown || K.ArrowUp) d.trim = 1; return hint('Trim the blade with <kbd>↑</kbd><kbd>↓</kbd>. Lower digs up snow to carry, higher lets it spill out.'); }
+  if (!elk() && D.travelled < 70) return hint(G.job === 'build' ? 'Push the pile downhill into the blue grid. Blue needs snow, orange has too much, green is right.' : 'Push the snow off the orange grid. Green means you have reached the jump.');
+  if (!elk() && score.shape > 0.8 && score.runIn < 0.3) return hint('The takeoff is close. Now till the run-in above it with <kbd>Space</kbd>');
+  if (D.till && D.v > 4.95) return hint('Too fast: the tiller is skipping. Ease off for clean corduroy.');
+  if (grade() > 0.93) return hint('That is excellent work. Press <kbd>Enter</kbd> to call it a night.');
+  hint('');
+}
+function askEnd() { G.paused = true; panel(`<h2>End the shift?</h2><p>It is ${clockText(hour())}. The mountain opens at 06:00. Your work is worth ${money(job.pay * grade())} as it stands.</p><div class="row"><button class="btn" id="y">End shift</button><button class="btn two" id="n">Keep working</button></div>`); $('y').onclick = () => { G.paused = false; morning(); }; $('n').onclick = resume; }
+function resume() { G.paused = false; show(null); }
+function pause() {
+  if (G.paused) return resume(); if (G.mode !== 'night' && G.mode !== 'ride') return; G.paused = true;
+  panel(`<h2>Paused</h2>${KEYS}<div class="row"><button class="btn" id="y">Resume</button><button class="btn two" id="q">Quit to title</button></div>`); $('y').onclick = resume; $('q').onclick = () => { G.paused = false; title(); };
+}
+const KEYS = `<div class="keys"><div>Drive <span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></span></div><div>Blade down or up <kbd>F</kbd></div><div>Trim blade height <span><kbd>↑</kbd><kbd>↓</kbd></span></div><div>Angle blade <span><kbd>←</kbd><kbd>→</kbd></span></div><div>Tiller <kbd>Space</kbd></div><div>Creep <kbd>Shift</kbd></div><div>Cab or chase view <kbd>C</kbd></div><div>Blade assist <kbd>G</kbd></div><div>Look around <kbd>drag</kbd></div><div>Sound <kbd>M</kbd></div></div>`;
+
+// ---------- morning ----------
+function morning() {
+  rescore(); G.mode = 'dawn'; G.dawn = 0; G.grade = grade(); G.final = score; show(null); hint(''); $('gauges').hidden = $('strip').hidden = true; if (W.ghost) W.ghost.mesh.visible = false; D.till = false; W.stormRate = 0;
+}
+function startRide() {
+  G.mode = 'ride'; catModel.root.visible = false; rider.root.visible = true; const z = elk() ? 12 : JUMP.dropIn - 6; R = new Ride(W.f, W.L.centre(z), z); R.wait = true; G.orbit = G.tilt = 0; G.zoom = 1; G.snap = 1; $('bEnd').textContent = 'Skip ride'; $('bCam').hidden = true;
+  hint(matchMedia('(pointer:coarse)').matches ? 'First chair. Push the stick to drop in.' : 'First chair, and it is all yours. <kbd>W</kbd> to drop in, <kbd>A</kbd><kbd>D</kbd> to carve, <kbd>S</kbd> to brake, <kbd>Space</kbd> to pop.', 99);
+}
+function finishRide() {
+  if (G.mode !== 'ride') return; G.mode = 'report'; const g = G.grade, pay = job.pay * g, b = R.best, s = G.final, landed = !elk() && R.landings.find(l => l.air > 0.4 && l.z > JUMP.lip);
+  G.cash += pay; G.nights++; snd.cash(); $('hud').hidden = true; const words = g > 0.9 ? 'Flawless. They are asking for you by name.' : g > 0.75 ? 'A good morning. The first riders are all smiles.' : g > 0.5 ? 'It is open, but people noticed the rough parts.' : 'They opened it with caution signs up.';
+  const st = elk() ? [['Corduroy', pct(s.cover)], ['Bare spots filled', pct(s.spots.reduce((a, c) => a + c, 0) / 3)], ['Smoothness', pct(s.smooth)], ['Top speed', Math.round(R.top * 3.6) + ' km/h']] : [['Takeoff on design', pct(s.shape)], ['Run-in tilled', pct(s.runIn)], ...(landed ? [['Air time', landed.air.toFixed(1) + ' s'], ['Distance', landed.dist.toFixed(1) + ' m'], ['Landed like a drop of', landed.efh.toFixed(1) + ' m']] : [])];
+  const note = !elk() ? (landed ? (landed.efh < 1.1 ? 'That landing was soft. The jump works.' : landed.z < 124 ? 'You came up short and hit the flat. Carry more speed off the takeoff.' : landed.z > 135 ? 'You flew past the steep part of the landing. Brake a little before the takeoff.' : 'That one hit your knees. Less speed off the takeoff will soften it.') : 'You never sent the jump, so the crew will test it themselves.') : '';
+  G.log.push([job.name, pay]); const end = !elk() && G.job !== 'free', id = G.job;
+  panel(`<h2>${words}</h2>${note ? `<p>${note}</p>` : ''}<div class="stats">${st.map(([a, v]) => `<div><b class="num">${v}</b><span>${a}</span></div>`).join('')}</div>${id === 'free' ? '' : `<p>You are paid <b style="font-size:24px;color:var(--ok)">${money(pay)}</b> of a possible ${money(job.pay)}. You now have ${money(G.cash)}.</p>`}<div class="row"><button class="btn" id="y">${id === 'free' ? 'Back to title' : end ? 'See how it ended' : 'Check the map'}</button><button class="btn two" id="r">Ride it again</button></div>`);
+  $('y').onclick = () => { if (id === 'free') title(); else if (end) ending(g); else { G.day++; map(); } }; $('r').onclick = () => { G.cash -= pay; G.nights--; G.log.pop(); show(null); $('hud').hidden = false; startRide(); };
+}
+
+// ---------- map ----------
+function save() { try { localStorage.setItem(SAVE, JSON.stringify(keep())); } catch {} }
+const keep = () => ({ at: 'map', cash: G.cash, blade: G.blade, day: G.day, storm: G.storm, nights: G.nights, log: G.log });
+function map() {
+  G.mode = 'map'; $('hud').hidden = true; if (G.day === 3 && !G.storm) { G.storm = Math.random() < 0.7 ? 'hit' : 'miss'; } save();
+  const late = G.day >= 3, hit = G.storm === 'hit', job2 = hit ? 'buried' : 'build'; JOBS.build.pay = late && !hit ? 2900 : 3600; const pay = JOBS[job2].pay, can = G.blade && G.cash >= HAUL;
+  const news = !late ? 'A storm is coming off the Pacific. If it holds together it reaches Cinder Peak tomorrow night.' : hit ? 'The storm hit. Cinder Peak got two feet, and their new jump is somewhere underneath it.' : 'The storm slid north and missed. While you waited, another operator took part of the Cinder Peak work, so it pays less now.';
+  const fc = !late ? [['Tonight, Tahoe', 15], ['Tomorrow, Tahoe', 70], ['Tomorrow, Colorado', 55]] : hit ? [['Tonight, Tahoe', 30], ['Tonight, Colorado', 45]] : [['Tonight, Tahoe', 10], ['Tonight, Colorado', 20]];
+  const snow = Array.from({ length: 34 }, (_, i) => `<circle cx="${70 + (i * 47) % 190}" cy="${120 + (i * 31) % 90}" r="${1.4 + i % 3 * 0.6}"/>`).join(''), stormX = !late ? 'translate(-46 -26)' : hit ? 'translate(26 0)' : 'translate(10 -86) scale(.8)';
+  panel(`<div class="cols"><div><svg id="map" viewBox="0 0 640 440" role="img" aria-label="Map with Cinder Peak in Tahoe to the west and Elk Hollow in Colorado to the east">
+    <defs><linearGradient id="s" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#14305a"/><stop offset="1" stop-color="#2c5c86"/></linearGradient></defs><rect width="640" height="440" fill="url(#s)"/>
+    <path d="M0 330 60 270 118 306 190 238 262 300 330 262 402 304 470 250 548 300 640 246V440H0Z" fill="#23486f"/>
+    <path d="M40 360 128 214 154 238 176 196 222 268 246 252 316 360Z" fill="#dce9f5"/><path d="M176 196 222 268 246 252 316 360H200L186 292 204 262Z" fill="#8fb0d0"/><path d="M118 360 150 290 142 262 160 300 150 360Z" fill="#b9d0e6"/>
+    <path d="M372 366 452 236 476 262 512 204 560 280 584 266 636 366Z" fill="#dce9f5"/><path d="M512 204 560 280 584 266 636 366H530L516 302 536 276Z" fill="#8fb0d0"/><path d="M470 366 494 300 484 276 506 312 498 366Z" fill="#b9d0e6"/>
+    <path d="M0 372C90 344 170 372 250 366S430 380 520 366 610 368 640 362V440H0Z" fill="#183a5c"/>${Array.from({ length: 44 }, (_, i) => { const x = (i * 71) % 640, y = 384 + (i * 23) % 46, h = 14 + i % 4 * 4; return `<path d="M${x} ${y}l${h * .34} ${-h} ${h * .34} ${h}z" fill="${i % 3 ? '#0f2b47' : '#143657'}"/>`; }).join('')}
+    <path d="M500 378C420 330 280 330 196 376" fill="none" stroke="#ff5532" stroke-width="4" stroke-dasharray="3 10" stroke-linecap="round"/><circle cx="500" cy="378" r="9" fill="#ff5532"/><circle cx="196" cy="378" r="9" fill="none" stroke="#ff5532" stroke-width="4"/>
+    <g transform="${stormX}"><path d="M56 120c-30-4-34-46-2-52 4-34 52-44 70-16 22-22 66-12 68 20 36-8 58 36 26 50z" fill="#5d7392"/><path d="M56 120c-22-3-30-26-16-41 26 16 130 24 194 10 8 14 1 27-14 31z" fill="#42566f"/><g fill="#eaf3fb">${snow}</g></g>
+    <text x="196" y="418" text-anchor="middle" font-size="25">Cinder Peak</text><text x="500" y="418" text-anchor="middle" font-size="25">Elk Hollow</text></svg>
+    <div class="fc">${fc.map(([a, v]) => `<span>${a}</span><i style="--v:${v}%"></i><b>${v}% snow</b>`).join('')}</div></div>
+    <div><h2>Day ${G.day}. ${money(G.cash)} in hand</h2><p>${news}</p>
+    ${G.blade ? '' : `<div class="offer"><span class="pay">${money(BLADE)}</span><h3>Park blade with grade control</h3><p>It knows the shape of a jump and holds the cutting edge to it. No blade, no park work.${G.cash >= BLADE ? (G.cash - BLADE >= HAUL ? ` You would have ${money(G.cash - BLADE)} left, enough to haul.` : ` You would have ${money(G.cash - BLADE)} left, which does not cover the haul tonight.`) : ''}</p><button class="btn two" id="buy" ${G.cash < BLADE ? 'disabled' : ''}>${G.cash < BLADE ? `${money(BLADE - G.cash)} short` : 'Buy it'}</button></div>`}
+    <div class="offer"><span class="pay">${money(pay)}</span><h3>${hit ? 'Dig out the jump' : 'Build a jump'} at Cinder Peak</h3><p>${hit ? 'Uncover the takeoff and get the run-in back.' : 'Shape a takeoff from a pile of snow, then ride it.'} Hauling your cat there costs ${money(HAUL)}.</p><button class="btn" id="go" ${can ? '' : 'disabled'}>${G.blade ? (can ? 'Haul to Tahoe tonight' : 'Not enough for the haul') : 'Needs the park blade'}</button></div>
+    <div class="offer"><span class="pay">${money(1700)}</span><h3>Another night at Elk Hollow</h3><p>${late ? 'Steady money.' : 'Steady money, but the storm moves while you work.'}</p><button class="btn two" id="stay">Stay and groom</button></div></div></div>`, true);
+  if ($('buy')) $('buy').onclick = () => { G.cash -= BLADE; G.blade = true; snd.good(); map(); };
+  $('go').onclick = () => { G.cash -= HAUL; startNight(job2); }; $('stay').onclick = () => startNight('elk2');
+}
+function ending(g) {
+  G.mode = 'end'; try { localStorage.removeItem(SAVE); } catch {}
+  panel(`<h2>${g > 0.8 ? 'You are a park builder now' : 'You made it through the storm'}</h2><p>${g > 0.8 ? 'Word gets around. Next season the phone starts ringing before the snow does.' : 'Not every build is pretty. You still have a cat, a blade and a name people know.'}</p><div class="stats"><div><b class="num">${money(G.cash)}</b><span>in the bank</span></div><div><b class="num">${G.nights}</b><span>night${G.nights === 1 ? '' : 's'} worked</span></div></div><p>That is the end of this proof of concept. Taking the other choice at the map changes the second job.</p><div class="row"><button class="btn" id="y">Start over</button><button class="btn two" id="f">Free groom</button></div>`);
+  $('y').onclick = () => { fresh(); briefing(); }; $('f').onclick = () => startNight('free');
+}
+const fresh = () => Object.assign(G, { cash: 1000, blade: false, day: 1, storm: null, nights: 0, log: [] });
+
+// ---------- title and panels ----------
+function show(on) { $('panel').hidden = !on; }
+function panel(html, wide = false) { $('card').innerHTML = html; $('panel').className = wide ? 'wide' : ''; show(true); $('panel').scrollTop = 0; $('card').querySelector('.btn:not(:disabled)')?.focus({ preventScroll: true }); }
+function title() {
+  build(ELK, 'worn'); G.mode = 'title'; $('hud').hidden = true; D = new Drive(W.f, ELK, { x: ELK.centre(112), z: 112 }); for (let i = 0; i < 760; i++) { D.till = true; D.want = 0; D.hour = 23; D.step({ go: 1, steer: clamp((Math.atan2(ELK.centre(D.z + 7) - D.x, 7) - D.yaw) * 3, -1, 1), blade: 0, angle: 0 }, 1 / 60); }
+  W.f.dirty.length = 0; W.f.syncTex(0, 0, W.f.nx - 1, W.f.nz - 1); W.U.uSnow.value.needsUpdate = true; G.snap = 1; let s = null; try { s = JSON.parse(localStorage.getItem(SAVE)); } catch {}
+  panel(`<h1>Night cat</h1><p>The lifts have stopped. You have one snowcat, a wrecked ski run and until six in the morning to fix it. Then a storm changes your plans.</p><div class="row"><button class="btn" id="y">Start the first shift</button>${s ? '<button class="btn two" id="c">Continue</button>' : ''}<button class="btn two" id="f">Free groom</button></div>${KEYS}`);
+  $('y').onclick = () => { snd.start(); fresh(); briefing(); }; $('f').onclick = () => { snd.start(); startNight('free'); }; if (s) $('c').onclick = () => { snd.start(); Object.assign(G, s); map(); };
+}
+function briefing() {
+  G.mode = 'brief'; panel(`<h2>Elk Hollow, 22:00</h2><p>They are short an operator tonight, and they pay by how the run looks at opening.</p><p>Skiers have cut it into moguls and scraped three spots down to dirt. Knock down the bumps, push snow from the edges into the bare spots, and leave corduroy top to bottom.</p><p>The night lasts eight minutes. You can end it sooner.</p><div class="row"><button class="btn" id="y">Climb in</button></div>`); $('y').onclick = () => { snd.start(); startNight('elk1'); };
+}
+
+// ---------- drawing the screens ----------
+function depthColour(img, o, k, f, inRun) {
+  const m = f.mass[k], g = f.groom[k]; let r, a, b; if (m < 0.18) [r, a, b] = [226, 62, 44]; else if (m < 0.42) { const t = (m - 0.18) / 0.24; [r, a, b] = [lerp(226, 222, t), lerp(62, 176, t), lerp(44, 60, t)]; } else { const t = clamp((m - 0.42) / 1.1, 0, 1); [r, a, b] = [lerp(70, 40, t), lerp(142, 92, t), lerp(110, 190, t)]; }
+  if (g > 0.45) { const t = m < 0.3 ? 0.25 : 0.82; r = lerp(r, 236, t); a = lerp(a, 244, t); b = lerp(b, 250, t); } if (!inRun) { r *= 0.28; a *= 0.28; b *= 0.32; } img[o] = r; img[o + 1] = a; img[o + 2] = b; img[o + 3] = 255;
+}
+function drawStrip() {
+  const f = W.f, L = W.L; for (let j = 0, o = 0; j < 240; j++) { const c = L.centre(j); for (let i = 0; i < 64; i++, o += 4) { const x = 32 - i - 0.5; depthColour(sImg.data, o, f.index(x, j + 0.5), f, Math.abs(x - c) < L.half && j >= L.z0 && j <= L.z1); } } stx.putImageData(sImg, 0, 0);
+  stx.save(); stx.translate(32 - D.x, D.z); stx.rotate(-D.yaw + Math.PI); stx.fillStyle = '#ff5532'; stx.strokeStyle = '#1a0700'; stx.lineWidth = 1; stx.beginPath(); stx.moveTo(0, -6); stx.lineTo(4, 5); stx.lineTo(-4, 5); stx.closePath(); stx.fill(); stx.stroke(); stx.restore();
+}
+function drawScreen() {
+  const f = W.f, fx = D.fx, fz = D.fz; for (let j = 0, o = 0; j < 72; j++) for (let i = 0; i < 96; i++, o += 4) { const u = (i - 48) * 0.28, w = (46 - j) * 0.28, x = D.x - fz * u + fx * w, z = D.z + fx * u + fz * w; depthColour(nImg.data, o, f.index(x, z), f, true); }
+  nx.putImageData(nImg, 0, 0); sx.imageSmoothingEnabled = true; sx.drawImage(near, 0, 0, 256, 192); const k = 256 / 96 / 0.28; sx.save(); sx.translate(128, 46 * 192 / 72); sx.fillStyle = '#ff5532'; sx.fillRect(-2 * k, -2 * k, 4 * k, 4 * k); sx.fillStyle = '#10151b'; sx.fillRect(-2.3 * k, -3.4 * k, 4.6 * k, 0.45 * k); sx.fillRect(-2.75 * k, 3.2 * k, 5.5 * k, 0.55 * k); sx.restore();
+  sx.fillStyle = 'rgba(8,14,22,.86)'; sx.fillRect(0, 0, 256, 26); sx.fillStyle = '#eef4fa'; sx.font = '600 18px "Barlow Condensed",sans-serif'; sx.fillText('Snow depth', 8, 19); sx.textAlign = 'right'; sx.fillText(`${Math.round(f.mass[f.index(D.x + fx * 3, D.z + fz * 3)] * 100)} cm at blade`, 248, 19); sx.textAlign = 'left'; screenTex.needsUpdate = true;
+}
+function hud() {
+  $('time').textContent = G.mode === 'night' ? (G.job === 'free' ? 'No clock' : clockText(hour())) : clockText(8); $('cash').textContent = G.job === 'free' ? '' : money(G.cash); $('sky').textContent = W.snowing > 0.05 ? 'Snowing' : G.mode === 'night' ? 'Clear, minus 9°C' : 'Sunrise';
+  if (G.mode !== 'night') { $('goals').innerHTML = R ? `<div class="goal"><span>Speed</span><b>${Math.round(R.speed * 3.6)} km/h</b></div>` : ''; return; }
+  $('goals').innerHTML = goals().map(([a, v, t]) => `<div class="goal" style="--v:${pct(v)};--c:${v >= t ? 'var(--ok)' : '#dcebf8'}"><span>${a}</span><b>${pct(v)}</b><i></i></div>`).join('');
+  const o = D.offset, l = W.f.loadVolume; $('bladeMark').style.left = clamp((o + 0.3) / 1.4 * 100, 0, 98) + '%'; $('bladeTxt').textContent = o > 0.32 ? 'Up' : D.park && D.assist ? (Math.abs(o) < 0.03 ? 'On design' : `${o > 0 ? '+' : '−'}${Math.abs(o * 100).toFixed(0)} cm`) : Math.abs(o) < 0.03 ? 'Level' : `${o > 0 ? '+' : '−'}${Math.abs(o * 100).toFixed(0)} cm`;
+  $('loadBar').style.width = clamp(l / 5.5, 0, 1) * 100 + '%'; $('loadTxt').textContent = l.toFixed(1) + ' m³'; $('tillTxt').textContent = D.till ? (D.v < 0.3 ? 'Ready' : D.quality > 0.85 ? 'Clean' : 'Rough') : 'Off'; $('tillTxt').style.color = D.till ? (D.quality > 0.85 ? 'var(--ok)' : '#ffb39f') : ''; $('speedTxt').textContent = Math.abs(D.v * 3.6).toFixed(0) + ' km/h';
+}
+
+// ---------- per frame ----------
+const v1 = new THREE.Vector3(), v2 = new THREE.Vector3(), look = new THREE.Vector3(), pos = new THREE.Vector3(), up = new THREE.Vector3();
+function placeCam(dt) {
+  const s = G.snap ? 1 : 1 - Math.exp(-dt * 5), f = W.f; let fov = 58; cam.up.set(0, 1, 0);
+  if (G.mode === 'title' || G.mode === 'brief' || G.mode === 'map' || G.mode === 'end') { const a = 0.55 + Math.sin(G.t * 0.05) * 0.16; v1.set(D.x - 1 + Math.sin(a) * -9.5, 0, D.z + Math.cos(a) * 10.5); v1.y = f.surface(v1.x, v1.z) + 1.9; cam.position.copy(v1); look.set(D.x + (innerWidth > 900 ? 3.4 : 0), D.y + 1.9, D.z - 2); cam.lookAt(look); cam.fov = 44; cam.updateProjectionMatrix(); return; }
+  if (G.mode === 'ride' || G.mode === 'report') { const h = R.heading * 0.75 + G.orbit, d = (4.6 + R.speed * 0.1) * G.zoom; v1.set(R.x - Math.sin(h) * d, R.y + 1.75 + G.tilt * 4, R.z - Math.cos(h) * d); v1.y = Math.max(v1.y, f.surface(clamp(v1.x, -31, 31), Math.max(1, v1.z)) + 0.9); v2.set(R.x + Math.sin(h) * 3, R.y + 0.9, R.z + Math.cos(h) * 3); fov = 60 + R.speed * 0.7; }
+  else if (G.cam === 'cab' && G.mode === 'night') { catModel.root.updateMatrixWorld(); const b = catModel.body; cam.position.copy(b.localToWorld(v1.set(0.2, 2.78, 0.16))); const a = G.orbit, t = -0.27 - G.tilt * 0.5; look.copy(b.localToWorld(v2.set(0.2 + Math.sin(a) * Math.cos(t), 2.78 + Math.sin(t), 0.16 + Math.cos(a) * Math.cos(t)))); up.set(0, 1, 0).transformDirection(b.matrixWorld); cam.up.copy(up); cam.lookAt(look); cam.fov = 68; cam.updateProjectionMatrix(); G.snap = 0; if (!drag) { G.still = (G.still || 0) + dt; if (G.still > 2.5 && Math.abs(D.v) > 1) { G.orbit *= 1 - dt * 2; G.tilt *= 1 - dt * 2; } } return; }
+  else { const back = D.v < -0.5 ? 0 : 0, h = D.yaw + G.orbit + back, d = 10.2 * G.zoom, e = 0.33 + G.tilt; v1.set(D.x - Math.sin(h) * d * Math.cos(e), D.y + 1.4 + Math.sin(e) * d, D.z - Math.cos(h) * d * Math.cos(e)); v1.y = Math.max(v1.y, f.surface(clamp(v1.x, -31, 31), clamp(v1.z, 1, 238)) + 1.1); v2.set(D.x + Math.sin(D.yaw) * 2.6, D.y + 1.1, D.z + Math.cos(D.yaw) * 2.6); if (!drag) { G.still = (G.still || 0) + dt; if (G.still > 3 && D.v > 1) { G.orbit *= 1 - dt * 1.4; G.tilt *= 1 - dt * 1.4; } } }
+  pos.lerp(v1, s); look.lerp(v2, G.snap ? 1 : 1 - Math.exp(-dt * 9)); G.snap = 0; cam.position.copy(pos); if (G.mode === 'ride' && !calm) { const k = R.shake * 0.05; cam.position.x += (Math.random() - 0.5) * k; cam.position.y += (Math.random() - 0.5) * k; } cam.lookAt(look); cam.fov += (fov - cam.fov) * Math.min(1, dt * 4); cam.updateProjectionMatrix();
+}
+let tick = 0;
+function step(dt) {
+  G.t += dt; tick++; const f = W.f, sp = W.spray; let a = { engine: 0 };
+  if (G.mode === 'night' && !G.paused) {
+    const inp = input(); D.hour = hour(); D.step(inp, dt); if (G.job !== 'free') G.time += dt;
+    const talk = job.talk; while (G.said < talk.length && G.time + (G.job === 'free' ? G.t : 0) >= talk[G.said][0]) { radio(talk[G.said][1], talk[G.said][2]); G.said++; }
+    const on = G.time > G.snowAt, tgt = on ? G.snowAmt : 0; if (Math.abs(tgt - W.snowing) > 0.001) { W.snowing += clamp(tgt - W.snowing, -dt * 0.05, dt * 0.05); sun(0); } if (W.snowing > 0.02) f.storm(W.snowing * (G.job === 'elk2' ? 0.0011 : 0.00022), dt);
+    if (tick % 30 === 0) rescore(); if (tick % 24 === 7) drawStrip(); if (G.cam === 'cab' ? tick % 8 === 3 : tick % 60 === 3) drawScreen(); if (tick % 15 === 5 && W.ghost) W.ghost.update();
+    if (tick % 6 === 0) { hud(); teach(); }
+    const fx = D.fx, fz = D.fz, cut = D.work.cut; if (cut > 0.002 && D.v > 0.3) for (let i = 0; i < 2; i++) { const u = (Math.random() * 2 - 1) * CAT.blade, x = D.x + fx * 3.6 - fz * u, z = D.z + fz * 3.6 + fx * u; sp.emit(x, f.surface(x, z) + 0.2 + Math.random() * 0.4, z, fx * D.v * 0.8 + Math.random() - 0.5, 0.6 + Math.random(), fz * D.v * 0.8 + Math.random() - 0.5, 0.1 + Math.random() * 0.2, 0.7); }
+    if (D.till && D.v > 0.5) for (let i = 0; i < 2; i++) { const u = (Math.random() * 2 - 1) * CAT.tiller, x = D.x - fx * 3.9 - fz * u, z = D.z - fz * 3.9 + fx * u; sp.emit(x, f.surface(x, z) + 0.12, z, -fx * 0.3 + (Math.random() - 0.5) * 0.7, 0.35 + Math.random() * 0.5, -fz * 0.3 + (Math.random() - 0.5) * 0.7, 0.16 + Math.random() * 0.25, 0.9); }
+    a = { engine: 1, rpm: Math.abs(D.v) / 6 * 0.7 + Math.abs(inp.go) * 0.3, load: f.loadVolume / 5, till: D.till ? 1 : 0, crunch: Math.min(1, Math.abs(D.v) / 5), wind: W.snowing };
+    if (G.time >= NIGHT) { radio('Dispatch', 'That is six o’clock. Park it, we are opening.'); morning(); }
+  } else if (G.mode === 'dawn') { G.dawn += dt; D.step({ go: 0, steer: 0, blade: 1, angle: 0 }, dt); W.snowing *= 1 - dt; const t = clamp(G.dawn / 4, 0, 1); sun(t * t * (3 - 2 * t)); if (tick % 6 === 0) hud(); a = { engine: 1 - t, rpm: 0 }; if (G.dawn > 4.6) startRide(); }
+  else if (G.mode === 'ride' && !G.paused) {
+    const i = input(); if (R.wait) { if (i.go > 0.3 || i.pop) { R.wait = false; hint('', 0); R.vz = 2.5; } } else { const was = R.air; R.step(i, dt); if (was && !R.air) { snd.thump(R.hit || 0); for (let q = 0; q < 26; q++) sp.emit(R.x, R.y + 0.1, R.z, (Math.random() - 0.5) * 5 + R.vx * 0.5, Math.random() * 2.4, (Math.random() - 0.5) * 5 + R.vz * 0.5, 0.14, 0.8); if (R.best.air > 0.5) hint(`${R.best.air.toFixed(1)} seconds of air, ${R.best.dist.toFixed(0)} m`, 3); }
+      if (!R.air && (Math.abs(R.lean) > 0.3 || R.brake)) for (let q = 0; q < 3; q++) sp.emit(R.x, R.y + 0.05, R.z, R.lean * -2.4 * Math.cos(R.heading) + Math.random() - 0.5, 0.7 + Math.random() * 1.4, R.vz * 0.35 + Math.random() - 0.5, 0.1 + Math.random() * 0.14, 0.7);
+      const end = elk() ? 222 : 182; if (R.z > end || (R.idle = R.speed < 0.4 ? (R.idle || 0) + dt : 0) > 4) finishRide(); }
+    if (tick % 6 === 0) hud(); a = { carve: R.air ? 0 : Math.min(1, R.speed / 16) * (0.4 + Math.abs(R.lean) * 0.6 + R.brake * 0.6), wind: Math.min(1, R.speed / 22) };
+  }
+  hintT -= dt; radios(dt); snd.frame(G.paused ? {} : a);
+  if (D && catModel.root.visible) { const q = G.mode === 'title' || G.mode === 'brief'; if (q) { D.v = 0; } catModel.update(D, dt, G.t); catModel.cabView(G.cam === 'cab' && G.mode === 'night'); }
+  if (R && rider.root.visible) rider.update(R, dt); sp.update(dt);
+}
+function draw(dt) {
+  placeCam(dt); cam.updateMatrixWorld(); W.mesh.update(cam); uploadIf(); const F = W.fall, on = W.snowing; F.mesh.visible = on > 0.01; F.U.t.value = G.t; F.U.c.value.copy(cam.position); F.U.amt.value = Math.min(1, on * 1.4); if (F.mesh.visible) { catModel.body.localToWorld(F.U.lp.value.set(0, 3.2, 1.2)); catModel.body.localToWorld(v1.set(0, 2.4, 8)); F.U.ld.value.copy(v1).sub(F.U.lp.value).normalize(); }
+  const t = R && rider.root.visible ? R : D, day = G.sun > 0.5, dir = (day ? W.sky.U.uSun : W.sky.U.uMoon).value; W.sky.U.uTime.value = G.t; const q = 4; W.moon.target.position.set(Math.round(t.x / q) * q, t.y, Math.round((t.z + (day ? 14 : 4)) / q) * q); W.moon.position.copy(W.moon.target.position).addScaledVector(day ? v1.copy(dir).setY(0.42).normalize() : dir, 130); W.cones.forEach(c => { c.visible = G.cam !== 'cab' || G.mode !== 'night'; });
+  W.sky.position.copy(cam.position); composer.render();
+}
+const uploadIf = () => S.uploadSnow(renderer, W.f, W.U.uSnow.value);
+
+let last = 0, slow = 0, count = 0, manual = false;
+function loop(now) {
+  if (!manual) requestAnimationFrame(loop); const raw = Math.min(0.25, (now - last) / 1000 || 0.016); last = now; if (document.hidden) return; const dt = Math.min(raw, 0.05); const n = dt > 0.027 ? 2 : 1; for (let i = 0; i < n; i++) step(dt / n); draw(dt);
+  if (raw < 0.2) { slow += raw; if (++count === 90) { const fps = 90 / slow; if (fps < 42) { if (quality > 0.8) { quality = Math.max(0.75, quality * 0.78); resize(); } else if (W.mesh.scale > 0.6) W.mesh.scale = 0.6; else if (renderer.shadowMap.enabled && bloom.enabled) bloom.enabled = false; } G.fps = fps; count = slow = 0; } }
+}
+addEventListener('resize', resize);
+window.game = { G, get W() { return W; }, get D() { return D; }, get R() { return R; }, step, draw, startNight, morning, startRide, map, finishRide, sun, K, rescore, get score() { return score; }, hold(v) { manual = v; if (!v) requestAnimationFrame(loop); } };
+const boot = d => { title(); if (d?.at === 'map') { Object.assign(G, d); map(); } requestAnimationFrame(loop); };
+window.claude?.hot?.snapshot?.(() => G.nights && G.mode !== 'end' ? keep() : {});
+(document.fonts?.ready || Promise.resolve()).then(() => { const h = window.claude?.hot; h?.ready ? h.ready(boot) : boot(h?.data); });

@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Night cat</title>
+<meta name="claude:search" content="A playable 3D browser game about driving a snowcat at night. You push and till deformable snow, groom a ski run, read a storm forecast, travel to a second mountain, build a snowboard jump and ride it at sunrise. Dark alpine look with work lights. Also: snow groomer simulator, piste basher game, proof of concept.">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=Barlow:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="css/game.css">
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}</script>
+</head>
+<body>
+<canvas id="view" aria-label="3D view of the mountain"></canvas>
+<div id="vignette"></div>
+
+<div id="hud" hidden>
+  <section id="job"><h2 id="jobName"></h2><div id="goals"></div></section>
+  <section id="clock"><b id="time">22:00</b><span id="sky"></span><span id="cash"></span></section>
+  <canvas id="strip" width="64" height="240" aria-label="Map of the run. Red is thin snow, white is groomed."></canvas>
+  <section id="gauges">
+    <div class="g"><span>Blade</span><div id="bladeBar"><i id="bladeMark"></i><em id="surfaceMark"></em></div><b id="bladeTxt"></b></div>
+    <div class="g"><span>On the blade</span><div class="bar"><i id="loadBar"></i></div><b id="loadTxt"></b></div>
+    <div class="g"><span>Tiller</span><b id="tillTxt" class="big"></b></div>
+    <div class="g"><span>Speed</span><b id="speedTxt" class="big"></b></div>
+  </section>
+  <div id="hint" role="status"></div>
+  <div id="radio" role="status"><b></b><p></p></div>
+  <div id="tools"><button id="bCam" type="button">Camera</button><button id="bPause" type="button">Pause</button><button id="bEnd" type="button">End shift</button></div>
+  <div id="touch"><div id="pad"><i></i></div><div id="tb"><button data-k="up" type="button">Blade up</button><button data-k="blade" type="button">Blade</button><button data-k="down" type="button">Blade down</button><button data-k="till" type="button">Tiller</button></div></div>
+</div>
+
+<main id="panel"><div id="card"><h1>Night cat</h1><p id="loading">Loading the mountain…</p></div></main>
+<script>addEventListener('error',e=>{const l=document.getElementById('loading');if(l)l.textContent='The game could not start: '+(e.message||'a file did not load')+'. It needs a recent desktop browser with WebGL 2.'},true)</script>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
