@@ -7,7 +7,9 @@ import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { ELK, CINDER, JUMP, ROAD, makeField, scoreRun, scoreJump, scoreRoad, stormWeight, noise } from './levels.js';
 import { Drive, Ride, CAT } from './drive.js';
 import * as S from './scene.js';
-import { CatModel, Rider } from './cat.js';
+import { CatModel } from './cat.js';
+import { Rider } from './rider.js';
+import { skyReflections, reflect, cover } from './layers.js';
 import { Snowfall, Spray, Clods, StormShader, lightCone } from './fx.js';
 import { detailTexture } from './detail.js';
 import { Sound } from './audio.js';
@@ -26,21 +28,22 @@ function resize() { const w = innerWidth, h = innerHeight; cam.aspect = w / h; c
 const screen = document.createElement('canvas'); screen.width = 256; screen.height = 192; const sx = screen.getContext('2d'), screenTex = new THREE.CanvasTexture(screen); screenTex.colorSpace = THREE.SRGBColorSpace;
 const near = document.createElement('canvas'); near.width = 96; near.height = 72; const nx = near.getContext('2d'), nImg = nx.createImageData(96, 72), stx = $('strip').getContext('2d'), sImg = stx.createImageData(64, 240);
 
-const G = { mode: 'title', cash: 1000, blade: false, day: 1, storm: null, time: 0, sun: 0, cam: 'chase', orbit: 0, tilt: 0, zoom: 1, t: 0, nights: 0, log: [], paused: false };
-const snd = new Sound(), catModel = new CatModel(screenTex, detailTexture(renderer)), rider = new Rider();
+const G = { mode: 'title', cash: 1000, blade: false, day: 1, storm: null, time: 0, sun: 0, gear: 'board', cam: 'chase', orbit: 0, tilt: 0, zoom: 1, t: 0, nights: 0, log: [], paused: false };
+const snd = new Sound(), catModel = new CatModel(screenTex, detailTexture(renderer)), riders = { board: new Rider('board', detailTexture(renderer)), ski: new Rider('ski', detailTexture(renderer)) }, maps = skyReflections(renderer, S.sky);
+let rider = riders.board;
 let W = null, D = null, R = null, job = null, score = null;
 
 // ---------- world ----------
 function build(L, state) {
-  if (W) { W.scene.remove(catModel.root, rider.root); W.U.uSnow.value.dispose(); W.U.uGround.value.dispose(); W.own.forEach(m => { m.traverse(o => { o.geometry?.dispose(); }); }); }
-  const scene = new THREE.Scene(), f = makeField(L, state), U = S.snowUniforms(f, renderer), mat = S.snowMaterial(U), mesh = new S.SnowMesh(f, mat), sky = S.sky(), far = S.farTerrain(L, f, U.uDetail.value), rg = S.ranges(L.seed), tr = S.trees(L), lf = S.lift(L), po = S.poles(L), fall = new Snowfall(), spray = new Spray(), clods = new Clods(U.uDetail.value);
+  if (W) { W.scene.remove(catModel.root, riders.board.root, riders.ski.root); W.U.uSnow.value.dispose(); W.U.uGround.value.dispose(); W.own.forEach(m => { m.traverse(o => { o.geometry?.dispose(); }); }); }
+  const scene = new THREE.Scene(), f = makeField(L, state), U = S.snowUniforms(f, renderer), mat = S.snowMaterial(U), mesh = new S.SnowMesh(f, mat), sky = S.sky(), far = S.farTerrain(L, f, U.uDetail.value), rg = S.ranges(L.seed, U.uDetail.value), tr = S.trees(L, U.uDetail.value), lf = S.lift(L, U.uDetail.value), po = S.poles(L), fall = new Snowfall(), spray = new Spray(), clods = new Clods(U.uDetail.value);
   scene.fog = new THREE.FogExp2(0x0a1426, 0.0032);
   const hemi = new THREE.HemisphereLight(0x8fb2e6, 0x223044, 0.3), moon = new THREE.DirectionalLight(0xa9c4f5, 0.55); moon.castShadow = true; moon.shadow.mapSize.set(2048, 2048); const sc = moon.shadow.camera; sc.left = sc.bottom = -48; sc.right = sc.top = 48; sc.near = 10; sc.far = 260; moon.shadow.bias = -0.0006; moon.shadow.normalBias = 0.12;
   const cones = [0.75, -0.75].map(x => { const c = lightCone(); c.position.set(x, 3.28, 1.25); c.rotation.set(0.2, x * 0.12, 0); catModel.body.add(c); return c; });
   if (W) W.cones.forEach(c => catModel.body.remove(c));
-  scene.add(mesh.group, sky, far, rg, tr, lf, po, fall.mesh, spray.mesh, clods.mesh, hemi, moon, moon.target, catModel.root, rider.root);
+  scene.add(mesh.group, sky, far, rg, tr, lf, po, fall.mesh, spray.mesh, clods.mesh, hemi, moon, moon.target, catModel.root, riders.board.root, riders.ski.root);
   let ghost = null; if (L === CINDER) { ghost = new S.Ghost(L, f); scene.add(ghost.mesh); }
-  W = { L, f, U, mat, mesh, sky, rg, lf, fall, spray, clods, trees: tr, blow: 0, gust: 0, wind: new THREE.Vector3(2.4, -1.8, 0.8), blown: new THREE.Vector3(), hemi, moon, cones, ghost, scene, snowing: 0, stormRate: 0, own: [mesh.group, sky, far, rg, tr, lf, po, fall.mesh, spray.mesh, clods.mesh] }; A.uDetail.value = U.uDetail.value; A.uGround.value = U.uGround.value; A.uOrg.value = U.uOrg.value; A.uGrid.value = U.uGrid.value; A.uCell.value = f.c; rp.scene = scene; rider.root.visible = false; catModel.root.visible = true; resize(); sun(0);
+  W = { L, f, U, mat, mesh, sky, rg, lf, fall, spray, clods, trees: tr, blow: 0, gust: 0, wind: new THREE.Vector3(2.4, -1.8, 0.8), blown: new THREE.Vector3(), hemi, moon, cones, ghost, scene, snowing: 0, fell: 0, stormRate: 0, own: [mesh.group, sky, far, rg, tr, lf, po, fall.mesh, spray.mesh, clods.mesh] }; A.uDetail.value = U.uDetail.value; A.uGround.value = U.uGround.value; A.uOrg.value = U.uOrg.value; A.uGrid.value = U.uGrid.value; A.uCell.value = f.c; rp.scene = scene; riders.board.root.visible = riders.ski.root.visible = false; catModel.root.visible = true; R = null; resize(); sun(0);
 }
 const C = (a, b, t) => new THREE.Color(a).lerp(new THREE.Color(b), t);
 function sun(d) {                                   // 0 is deep night, 1 is first light on the slope
@@ -49,7 +52,7 @@ function sun(d) {                                   // 0 is deep night, 1 is fir
   w.scene.fog.color.copy(C(0x0a1426, 0xd9b3b0, d)); w.scene.fog.density = lerp(0.003 + over * 0.004, 0.0014, d);
   const k = 0.55; w.rg.mats.forEach((m, i) => m.color.copy(C([0x3b4c70, 0x2f3f61, 0x26344f][i], [0xf2c3bd, 0xd6b2bd, 0xa7a5c2][i], d)).multiplyScalar(lerp(k, 1, d))); w.rg.mats.forEach(m => { m.emissive.copy(m.color); m.emissiveIntensity = lerp(0.34, 0.45, d); });
   catModel.setLights(1 - d, G.low); w.cones.forEach(c => { c.material.uniforms.k.value = (0.011 + over * 0.06) * (1 - d); }); w.lf.glow.color.setRGB(lerp(3.2, 0.9, d), lerp(1.9, 0.7, d), lerp(0.8, 0.5, d)); w.fall.U.on.value = 1 - d;
-  w.spray.U.col.value.copy(C(0x8796ab, 0xffffff, d)); 
+  reflect(maps, d); w.spray.U.col.value.copy(C(0x8796ab, 0xffffff, d)); 
 }
 
 // ---------- input ----------
@@ -77,7 +80,7 @@ $('bCam').onclick = e => { camKey(); e.target.blur(); }; $('bLight').onclick = e
   for (const b of document.querySelectorAll('#tb button')) { const k = b.dataset.k; b.onpointerdown = () => { if (k === 'blade') bladeKey(); else if (k === 'till') tillKey(); else if (k === 'light') lightKey(); else held[k] = 1; }; b.onpointerup = b.onpointerleave = () => { if (k === 'up' || k === 'down') held[k] = 0; }; } }
 let padPrev = [];
 function input() {
-  const i = { go: (K.KeyW ? 1 : 0) - (K.KeyS ? 1 : 0), steer: (K.KeyA ? 1 : 0) - (K.KeyD ? 1 : 0), blade: (K.ArrowUp || held.up ? 1 : 0) - (K.ArrowDown || held.down ? 1 : 0), angle: (K.ArrowRight ? 1 : 0) - (K.ArrowLeft ? 1 : 0), slow: K.ShiftLeft || K.ShiftRight, brake: K.KeyS, tuck: K.KeyW, pop: held.pop };
+  const i = { go: (K.KeyW ? 1 : 0) - (K.KeyS ? 1 : 0), steer: (K.KeyA ? 1 : 0) - (K.KeyD ? 1 : 0), blade: (K.ArrowUp || held.up ? 1 : 0) - (K.ArrowDown || held.down ? 1 : 0), angle: (K.ArrowRight ? 1 : 0) - (K.ArrowLeft ? 1 : 0), slow: K.ShiftLeft || K.ShiftRight, brake: K.KeyS, tuck: K.KeyW, pop: held.pop, grab: K.Space };
   if (Math.abs(touch.x) > 0.15) i.steer -= touch.x; if (Math.abs(touch.y) > 0.2) i.go -= touch.y; if (touch.y > 0.5) i.brake = 1;
   const g = navigator.getGamepads?.()[0]; if (g) { const b = n => g.buttons[n]?.value || 0, hit = n => b(n) > 0.5 && !padPrev[n]; if (Math.abs(g.axes[0]) > 0.12) i.steer -= g.axes[0]; i.go += b(7) - b(6); i.blade += b(5) - b(4); if (Math.abs(g.axes[2]) > 0.2) i.angle += g.axes[2]; if (hit(0)) tillKey(); if (hit(2)) bladeKey(); if (hit(3)) camKey(); if (b(6) > 0.4) i.brake = 1; if (b(7) > 0.4) i.tuck = 1; padPrev = g.buttons.map(q => q.value > 0.5); }
   i.go = clamp(i.go, -1, 1); i.steer = clamp(i.steer, -1, 1); held.pop = 0; return i;
@@ -148,9 +151,16 @@ const KEYS = `<div class="keys"><div>Drive <span><kbd>W</kbd><kbd>A</kbd><kbd>S<
 function morning() {
   rescore(); G.mode = 'dawn'; G.dawn = 0; G.grade = grade(); G.final = score; show(null); hint(''); $('gauges').hidden = $('strip').hidden = $('bLight').hidden = true; if (W.ghost) W.ghost.mesh.visible = false; D.till = false; W.stormRate = 0;
 }
-function startRide() {
-  G.mode = 'ride'; catModel.root.visible = false; rider.root.visible = true; const z = elk() ? 12 : JUMP.dropIn - 6; R = new Ride(W.f, W.L.centre(z), z); R.wait = true; G.orbit = G.tilt = 0; G.zoom = 1; G.snap = 1; $('bEnd').textContent = 'Skip ride'; $('bCam').hidden = true;
-  hint(matchMedia('(pointer:coarse)').matches ? 'First chair. Push the stick to drop in.' : 'First chair, and it is all yours. <kbd>W</kbd> to drop in, <kbd>A</kbd><kbd>D</kbd> to carve, <kbd>S</kbd> to brake, <kbd>Space</kbd> to pop.', 99);
+const top = () => elk() ? 12 : JUMP.dropIn - 6;
+function pick() {                                   // the lifts are turning: what will it be?
+  G.mode = 'pick'; $('hud').hidden = true; catModel.root.visible = false; for (const k in riders) { riders[k].root.visible = true; } G.orbit = G.tilt = 0; G.zoom = 1; G.snap = 1; hint('', 0);
+  panel(`<h2>First chair. Skis or snowboard?</h2><p>You groomed it, so you ride it first.</p><div class="gear"><button class="btn${G.gear === 'board' ? '' : ' two'}" id="pBoard">Snowboard<small>Floats in powder, pops higher, wider arcs</small></button><button class="btn${G.gear === 'ski' ? '' : ' two'}" id="pSki">Skis<small>Quick edges, faster in a tuck, poles for the flats</small></button></div>`);
+  $('pBoard').onclick = () => startRide('board'); $('pSki').onclick = () => startRide('ski'); $(G.gear === 'ski' ? 'pSki' : 'pBoard').focus({ preventScroll: true });
+}
+function startRide(kind = G.gear) {
+  G.gear = kind; rider = riders[kind]; riders.board.root.visible = riders.ski.root.visible = false; show(null); $('hud').hidden = false; try { localStorage.setItem('nightcat-gear', kind); } catch {}
+  G.mode = 'ride'; catModel.root.visible = false; rider.root.visible = true; const z = top(); R = new Ride(W.f, W.L.centre(z), z, kind); rider.dust.value = 0.2; R.wait = true; G.orbit = G.tilt = 0; G.zoom = 1; G.snap = 1; $('bEnd').textContent = 'Skip ride'; $('bCam').hidden = true;
+  hint(matchMedia('(pointer:coarse)').matches ? 'First chair. Push the stick to drop in.' : 'First chair, and it is all yours. <kbd>W</kbd> to drop in, <kbd>A</kbd><kbd>D</kbd> to carve, <kbd>S</kbd> to brake, <kbd>Space</kbd> to pop. In the air, <kbd>A</kbd><kbd>D</kbd> spin and holding <kbd>Space</kbd> grabs.', 99);
 }
 function finishRide() {
   if (G.mode !== 'ride') return; G.mode = 'report'; const g = G.grade, pay = job.pay * g, b = R.best, s = G.final, landed = !elk() && R.landings.find(l => l.air > 0.4 && l.z > JUMP.lip);
@@ -160,13 +170,13 @@ function finishRide() {
   const note = !elk() ? (landed ? (landed.efh < 1.1 ? 'That landing was soft. The jump works.' : landed.z < 124 ? 'You came up short and hit the flat. Carry more speed off the takeoff.' : landed.z > 135 ? 'You flew past the steep part of the landing. Brake a little before the takeoff.' : 'That one hit your knees. Less speed off the takeoff will soften it.') : 'You never sent the jump, so the crew will test it themselves.') : '';
   G.log.push([job.name, pay]); const end = !elk() && G.job !== 'free', id = G.job;
   panel(`<h2>${words}</h2>${note ? `<p>${note}</p>` : ''}<div class="stats">${st.map(([a, v]) => `<div><b class="num">${v}</b><span>${a}</span></div>`).join('')}</div>${id === 'free' ? '' : `<p>You are paid <b style="font-size:24px;color:var(--ok)">${money(pay)}</b> of a possible ${money(job.pay)}. You now have ${money(G.cash)}.</p>`}<div class="row"><button class="btn" id="y">${id === 'free' ? 'Back to title' : end ? 'See how it ended' : 'Check the map'}</button><button class="btn two" id="r">Ride it again</button></div>`);
-  $('y').onclick = () => { if (id === 'free') title(); else if (end) ending(g); else { G.day++; map(); } }; $('r').onclick = () => { G.cash -= pay; G.nights--; G.log.pop(); show(null); $('hud').hidden = false; startRide(); };
+  $('y').onclick = () => { if (id === 'free') title(); else if (end) ending(g); else { G.day++; map(); } }; $('r').onclick = () => { G.cash -= pay; G.nights--; G.log.pop(); pick(); };
 }
 
 function stormReport(g, pay) {
   snd.cash(); $('hud').hidden = true; const road = G.roadN ? G.roadSum / G.roadN : score.road, home = G.res === 3;
   panel(`<h2>${home ? (g > 0.9 ? 'Everyone is home, and the road held' : 'Everyone is home') : G.res === 2 ? 'Morning found your patroller still in the cab' : G.res === 1 ? 'Another crew brought the patroller in' : 'You came in early'}</h2><p>${home ? 'Patrol is telling the story in the lodge already.' : 'The storm took more than it gave tonight.'} ${road > 0.75 ? 'They could have driven that road in a sedan.' : road > 0.5 ? 'The road was passable most of the night.' : 'The drifts had the road for most of the night.'}</p><div class="stats"><div><b class="num">${pct(road)}</b><span>Road open, all night</span></div><div><b class="num">${home ? clockText(22 + G.home / 60) : 'Not yet'}</b><span>Patroller home</span></div><div><b class="num">${Math.round(W.fell / W.f.W / W.f.L * 150)} cm</b><span>New snow</span></div><div><b class="num">${Math.round(R.top * 3.6)} km/h</b><span>Top speed in powder</span></div></div><p>A night like that pays <b style="font-size:24px;color:var(--ok)">${money(pay)}</b> of a possible ${money(job.pay)}.</p><div class="row"><button class="btn" id="y">Another blizzard</button><button class="btn two" id="r">Ride the powder again</button><button class="btn two" id="q">Back to title</button></div>`);
-  $('y').onclick = () => startNight('blizzard'); $('r').onclick = () => { show(null); $('hud').hidden = false; startRide(); }; $('q').onclick = title;
+  $('y').onclick = () => startNight('blizzard'); $('r').onclick = pick; $('q').onclick = title;
 }
 
 // ---------- map ----------
@@ -248,7 +258,8 @@ function placeCam(dt) {
   if (G.eye) { cam.up.set(0, 1, 0); cam.position.set(...G.eye[0]); cam.lookAt(...G.eye[1]); cam.updateProjectionMatrix(); return; }   // fixed camera for test shots
   const s = G.snap ? 1 : 1 - Math.exp(-dt * 5), f = W.f; let fov = 58; cam.up.set(0, 1, 0);
   if (G.mode === 'title' || G.mode === 'brief' || G.mode === 'map' || G.mode === 'end') { const a = 0.55 + Math.sin(G.t * 0.05) * 0.16; v1.set(D.x - 1 + Math.sin(a) * -9.5, 0, D.z + Math.cos(a) * 10.5); v1.y = f.surface(v1.x, v1.z) + 1.9; cam.position.copy(v1); look.set(D.x + (innerWidth > 900 ? 3.4 : 0), D.y + 1.9, D.z - 2); cam.lookAt(look); cam.fov = 44; cam.updateProjectionMatrix(); return; }
-  if (G.mode === 'ride' || G.mode === 'report') { const h = R.heading * 0.75 + G.orbit, d = (4.6 + R.speed * 0.1) * G.zoom; v1.set(R.x - Math.sin(h) * d, R.y + 1.75 + G.tilt * 4, R.z - Math.cos(h) * d); v1.y = Math.max(v1.y, f.surface(clamp(v1.x, -31, 31), Math.max(1, v1.z)) + 0.9); v2.set(R.x + Math.sin(h) * 3, R.y + 0.9, R.z + Math.cos(h) * 3); fov = 60 + R.speed * 0.7; }
+  if (G.mode === 'pick') { const z = top(), c = W.L.centre(z), wide = innerWidth > 720, a = G.orbit + Math.sin(G.t * 0.2) * 0.06, d = (wide ? 3.9 : 6.6) * G.zoom, y = f.surface(c, z); cam.position.set(c + Math.sin(a) * d, y + 0.95 + G.tilt * 2, z + Math.cos(a) * d); cam.position.y = Math.max(cam.position.y, f.surface(cam.position.x, cam.position.z) + 0.5); look.set(c - (wide ? 0.8 : 0), y + (wide ? 0.85 : -0.1), z); cam.lookAt(look); cam.fov = 44; cam.updateProjectionMatrix(); return; }
+  if (G.mode === 'ride' || G.mode === 'report') { const h = R.heading * 0.75 + G.orbit, d = (3.7 + R.speed * 0.1) * G.zoom; v1.set(R.x - Math.sin(h) * d, R.y + 1.55 + G.tilt * 4, R.z - Math.cos(h) * d); v1.y = Math.max(v1.y, f.surface(clamp(v1.x, -31, 31), Math.max(1, v1.z)) + 0.9); v2.set(R.x + Math.sin(h) * 3, R.y + 0.9, R.z + Math.cos(h) * 3); fov = 60 + R.speed * 0.7; }
   else if (G.cam === 'cab' && G.mode === 'night') { catModel.root.updateMatrixWorld(); const b = catModel.body; cam.position.copy(b.localToWorld(v1.set(0.2, 2.78, 0.16))); const a = G.orbit, t = -0.27 - G.tilt * 0.5; look.copy(b.localToWorld(v2.set(0.2 + Math.sin(a) * Math.cos(t), 2.78 + Math.sin(t), 0.16 + Math.cos(a) * Math.cos(t)))); up.set(0, 1, 0).transformDirection(b.matrixWorld); cam.up.copy(up); cam.lookAt(look); cam.fov = 68; cam.updateProjectionMatrix(); G.snap = 0; if (!drag) { G.still = (G.still || 0) + dt; if (G.still > 2.5 && Math.abs(D.v) > 1) { G.orbit *= 1 - dt * 2; G.tilt *= 1 - dt * 2; } } return; }
   else { const back = D.v < -0.5 ? 0 : 0, h = D.yaw + G.orbit + back, d = 10.2 * G.zoom, e = 0.33 + G.tilt; v1.set(D.x - Math.sin(h) * d * Math.cos(e), D.y + 1.4 + Math.sin(e) * d, D.z - Math.cos(h) * d * Math.cos(e)); v1.y = Math.max(v1.y, f.surface(clamp(v1.x, -31, 31), clamp(v1.z, 1, 238)) + 1.1); v2.set(D.x + Math.sin(D.yaw) * 2.6, D.y + 1.1, D.z + Math.cos(D.yaw) * 2.6); if (!drag) { G.still = (G.still || 0) + dt; if (G.still > 3 && D.v > 1) { G.orbit *= 1 - dt * 1.4; G.tilt *= 1 - dt * 1.4; } } }
   pos.lerp(v1, s); look.lerp(v2, G.snap ? 1 : 1 - Math.exp(-dt * 9)); G.snap = 0; cam.position.copy(pos); if (G.mode === 'ride' && !calm) { const k = R.shake * 0.05; cam.position.x += (Math.random() - 0.5) * k; cam.position.y += (Math.random() - 0.5) * k; } cam.lookAt(look); cam.fov += (fov - cam.fov) * Math.min(1, dt * 4); cam.updateProjectionMatrix();
@@ -299,20 +310,21 @@ function step(dt) {
     a = { engine: 1, rpm: Math.abs(D.v) / 6 * 0.7 + Math.abs(inp.go) * 0.3, load: f.loadVolume / 5, till: D.till ? 1 : 0, crunch: Math.min(1, Math.abs(D.v) / 5), wind: Math.max(W.snowing * 0.6, W.blow * (0.7 + W.gust * 0.9)), gale: W.blow * (0.25 + W.gust * 0.75) };
     tumble(cut, dt);
     if (G.time >= NIGHT) { radio('Dispatch', 'That is six o’clock. Park it, we are opening.'); morning(); }
-  } else if (G.mode === 'dawn') { G.dawn += dt; D.step({ go: 0, steer: 0, blade: 1, angle: 0 }, dt); W.snowing *= 1 - dt; W.blow *= 1 - dt * 0.9; weather(dt); const t = clamp(G.dawn / 4, 0, 1); sun(t * t * (3 - 2 * t)); if (tick % 6 === 0) hud(); a = { engine: 1 - t, rpm: 0 }; if (G.dawn > 4.6) startRide(); }
+  } else if (G.mode === 'dawn') { G.dawn += dt; D.step({ go: 0, steer: 0, blade: 1, angle: 0 }, dt); W.snowing *= 1 - dt; W.blow *= 1 - dt * 0.9; weather(dt); const t = clamp(G.dawn / 4, 0, 1); sun(t * t * (3 - 2 * t)); if (tick % 6 === 0) hud(); a = { engine: 1 - t, rpm: 0 }; if (G.dawn > 4.6) pick(); }
+  else if (G.mode === 'pick') { const z = top(), c = W.L.centre(z); for (const [k, s] of [['board', -1], ['ski', 1]]) { const x = c + s * 0.8, r = riders[k]; r.dust.value = 0.2; r.stand(x, f.surface(x, z), z, s * -0.32, dt); } if (tick % 6 === 0) hud(); a = { wind: 0.05 }; }
   else if (G.mode === 'ride' && !G.paused) {
-    const i = input(); if (R.wait) { if (i.go > 0.3 || i.pop) { R.wait = false; hint('', 0); R.vz = 2.5; } } else { const was = R.air; R.step(i, dt); if (was && !R.air) { snd.thump(R.hit || 0); for (let q = 0; q < 26; q++) sp.emit(R.x, R.y + 0.1, R.z, (Math.random() - 0.5) * 5 + R.vx * 0.5, Math.random() * 2.4, (Math.random() - 0.5) * 5 + R.vz * 0.5, 0.14, 0.8); if (R.best.air > 0.5) hint(`${R.best.air.toFixed(1)} seconds of air, ${R.best.dist.toFixed(0)} m`, 3); }
+    const i = input(); if (R.wait) { if (i.go > 0.3 || i.pop) { R.wait = false; hint('', 0); R.vz = 2.5; } } else { const was = R.air; R.step(i, dt); if (was && !R.air) { snd.thump(R.hit || 0); for (let q = 0; q < 26; q++) sp.emit(R.x, R.y + 0.1, R.z, (Math.random() - 0.5) * 5 + R.vx * 0.5, Math.random() * 2.4, (Math.random() - 0.5) * 5 + R.vz * 0.5, 0.14, 0.8); if (R.landings.length > (R.told || 0) && (R.told = R.landings.length) && R.landings[R.told - 1].air > 0.45) hint(R.caught ? 'Caught an edge. Bring the spin all the way round.' : `${R.spun ? Math.abs(R.spun) + ', ' : ''}${R.landings[R.landings.length - 1].air.toFixed(1)} seconds of air, ${R.landings[R.landings.length - 1].dist.toFixed(0)} m`, 3); }
       if (!R.air && (Math.abs(R.lean) > 0.3 || R.brake)) for (let q = 0; q < 3; q++) sp.emit(R.x, R.y + 0.05, R.z, R.lean * -2.4 * Math.cos(R.heading) + Math.random() - 0.5, 0.7 + Math.random() * 1.4, R.vz * 0.35 + Math.random() - 0.5, 0.1 + Math.random() * 0.14, 0.7);
       const end = elk() ? 222 : 182; if (R.z > end || (R.idle = R.speed < 0.4 ? (R.idle || 0) + dt : 0) > 4) finishRide(); }
     if (tick % 6 === 0) hud(); a = { carve: R.air ? 0 : Math.min(1, R.speed / 16) * (0.4 + Math.abs(R.lean) * 0.6 + R.brake * 0.6), wind: Math.min(1, R.speed / 22) };
   }
   hintT -= dt; radios(dt); snd.frame(G.paused ? {} : a);
   if (D && catModel.root.visible) { const q = G.mode === 'title' || G.mode === 'brief'; if (q) { D.v = 0; } catModel.update(D, dt, G.t); catModel.cabView(G.cam === 'cab' && G.mode === 'night'); }
-  if (R && rider.root.visible) rider.update(R, dt); sp.update(dt, W.blow * W.wind.x * 0.9, W.blow * W.wind.z * 0.9); W.clods.update(dt, f, D); if (G.mode !== 'night' && G.mode !== 'dawn') weather(dt);
+  if (R && G.mode !== 'pick' && rider.root.visible) { const k = f.index(R.x, R.z), l = R.air ? 0 : Math.max(0, f.loose[k]) * R.speed * 0.012 + R.brake * 0.04 * Math.min(1, R.speed / 6); rider.dust.value = clamp(rider.dust.value + (l - 0.012) * dt, 0.12, 0.85); rider.update(R, dt); } sp.update(dt, W.blow * W.wind.x * 0.9, W.blow * W.wind.z * 0.9); W.clods.update(dt, f, D); if (G.mode !== 'night' && G.mode !== 'dawn') weather(dt);
 }
 function draw(dt) {
-  placeCam(dt); lamps(); cam.updateMatrixWorld(); W.mesh.update(cam); uploadIf(); const F = W.fall, on = W.snowing; F.mesh.visible = on > 0.01; F.U.t.value = G.t; F.U.c.value.copy(cam.position); F.set(Math.max(on * 0.8, W.blow * 1.1)); F.U.vel.value.copy(W.wind); F.move.copy(W.blown); F.U.boost.value = 1 + W.blow * (0.5 + W.gust * 1.6); F.U.box.value = lerp(44, 30, W.blow); haze(on); if (F.mesh.visible) { catModel.body.localToWorld(F.U.lp.value.set(0, 3.2, 1.2)); catModel.body.localToWorld(v1.set(0, 2.4, 8)); F.U.ld.value.copy(v1).sub(F.U.lp.value).normalize(); }
-  const t = R && rider.root.visible ? R : D, day = G.sun > 0.5, dir = (day ? W.sky.U.uSun : W.sky.U.uMoon).value; W.sky.U.uTime.value = G.t; const q = 4; W.moon.target.position.set(Math.round(t.x / q) * q, t.y, Math.round((t.z + (day ? 14 : 4)) / q) * q); W.moon.position.copy(W.moon.target.position).addScaledVector(day ? v1.copy(dir).setY(0.42).normalize() : dir, 130); W.cones.forEach(c => { c.visible = !air.enabled && (G.cam !== 'cab' || G.mode !== 'night'); });
+  placeCam(dt); lamps(); cam.updateMatrixWorld(); W.mesh.update(cam); W.trees.update(cam); cover.value += (clamp(0.3 + W.fell / 15360 * 1.1 + W.blow * 0.25, 0, 1) - cover.value) * 0.02; uploadIf(); const F = W.fall, on = W.snowing; F.mesh.visible = on > 0.01; F.U.t.value = G.t; F.U.c.value.copy(cam.position); F.set(Math.max(on * 0.8, W.blow * 1.1)); F.U.vel.value.copy(W.wind); F.move.copy(W.blown); F.U.boost.value = 1 + W.blow * (0.5 + W.gust * 1.6); F.U.box.value = lerp(44, 30, W.blow); haze(on); if (F.mesh.visible) { catModel.body.localToWorld(F.U.lp.value.set(0, 3.2, 1.2)); catModel.body.localToWorld(v1.set(0, 2.4, 8)); F.U.ld.value.copy(v1).sub(F.U.lp.value).normalize(); }
+  const t = R && rider.root.visible ? R : G.mode === 'pick' ? { x: W.L.centre(top()), y: W.f.surface(0, top()), z: top() } : D, day = G.sun > 0.5, dir = (day ? W.sky.U.uSun : W.sky.U.uMoon).value; W.sky.U.uTime.value = G.t; const q = 4; W.moon.target.position.set(Math.round(t.x / q) * q, t.y, Math.round((t.z + (day ? 14 : 4)) / q) * q); W.moon.position.copy(W.moon.target.position).addScaledVector(day ? v1.copy(dir).setY(0.42).normalize() : dir, 130); W.cones.forEach(c => { c.visible = !air.enabled && (G.cam !== 'cab' || G.mode !== 'night'); });
   W.sky.position.copy(cam.position); composer.render();
 }
 function lamps() {                                  // tell the snow where the light comes from
@@ -324,10 +336,11 @@ const uploadIf = () => S.uploadSnow(renderer, W.f, W.U.uSnow.value);
 const F16 = { on: true }; let last = 0, slow = 0, count = 0, manual = false;
 function loop(now) {
   if (!manual) requestAnimationFrame(loop); const raw = Math.min(0.25, (now - last) / 1000 || 0.016); last = now; if (document.hidden) return; const dt = Math.min(raw, 0.05); const n = dt > 0.027 ? 2 : 1; for (let i = 0; i < n; i++) step(dt / n); draw(dt);
-  if (raw < 0.2) { slow += raw; if (++count === 90) { const fps = 90 / slow; if (fps < 42) { if (quality > 0.8) { quality = Math.max(0.75, quality * 0.78); resize(); } else if (F16.on && air.enabled) { F16.on = false; air.material.fragmentShader = air.material.fragmentShader.replaceAll('i<16', 'i<9').replaceAll('/16.', '/9.'); air.material.needsUpdate = true; } else if (W.mesh.scale > 0.6) W.mesh.scale = 0.6; else if (renderer.shadowMap.enabled && bloom.enabled) bloom.enabled = false; } G.fps = fps; count = slow = 0; } }
+  if (raw < 0.2) { slow += raw; if (++count === 90) { const fps = 90 / slow; if (fps < 42) { if (quality > 0.8) { quality = Math.max(0.75, quality * 0.78); resize(); } else if (F16.on && air.enabled) { F16.on = false; air.material.fragmentShader = air.material.fragmentShader.replaceAll('i<16', 'i<9').replaceAll('/16.', '/9.'); air.material.needsUpdate = true; } else if (W.trees.reach > 20) W.trees.reach = 18; else if (W.mesh.scale > 0.6) W.mesh.scale = 0.6; else if (renderer.shadowMap.enabled && bloom.enabled) bloom.enabled = false; } G.fps = fps; count = slow = 0; } }
 }
 addEventListener('resize', resize);
-window.game = { G, get W() { return W; }, get D() { return D; }, get R() { return R; }, step, draw, startNight, morning, startRide, map, finishRide, sun, K, air, A, weather, rescore, get score() { return score; }, hold(v) { manual = v; if (!v) requestAnimationFrame(loop); } };
+window.game = { G, get W() { return W; }, get D() { return D; }, get R() { return R; }, step, draw, startNight, morning, startRide, pick, riders, map, finishRide, sun, K, air, A, weather, rescore, get score() { return score; }, hold(v) { manual = v; if (!v) requestAnimationFrame(loop); } };
+try { G.gear = localStorage.getItem('nightcat-gear') === 'ski' ? 'ski' : 'board'; } catch {}
 const boot = d => { title(); if (d?.at === 'map') { Object.assign(G, d); map(); } requestAnimationFrame(loop); };
 window.claude?.hot?.snapshot?.(() => G.nights && G.mode !== 'end' ? keep() : {});
 (document.fonts?.ready || Promise.resolve()).then(() => { const h = window.claude?.hot; h?.ready ? h.ready(boot) : boot(h?.data); });

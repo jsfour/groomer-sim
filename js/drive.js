@@ -74,33 +74,50 @@ export class Drive {
   }
 }
 
-// The morning ride. A point on a board: gravity, edges, air and landings.
+// How each one handles. Skis bite and change edges faster and can pole along the flats.
+// A board floats better in deep snow, pops higher and holds a wider arc.
+export const GEAR = {
+  board: { edge: 6, turn: 9, glide: 0.05, powder: 0.09, scrub: 0.55, tuck: 0.0028, pop: 2.8, push: 0 },
+  ski: { edge: 9, turn: 10.5, glide: 0.043, powder: 0.12, scrub: 0.62, tuck: 0.0024, pop: 2.3, push: 1.7 },
+};
+// The morning ride. A point on snow: gravity, edges, air, spins and landings.
 export class Ride {
-  constructor(field, x, z) {
-    Object.assign(this, { f: field, x, z, y: field.surface(x, z), vx: 0, vy: 0, vz: 1.5, air: false, airTime: 0, lean: 0, brake: 0, flip: 0, heading: 0 });
+  constructor(field, x, z, kind = 'board') {
+    Object.assign(this, { kind, gear: GEAR[kind], spin: 0, spun: 0, f: field, x, z, y: field.surface(x, z), vx: 0, vy: 0, vz: 1.5, air: false, airTime: 0, lean: 0, brake: 0, flip: 0, heading: 0 });
     this.best = { air: 0, dist: 0, efh: 0 }; this.landings = []; this.shake = 0; this.top = 0; this.pop = 0;
   }
-  leave() { this.air = true; this.airTime = 0; this.tx = this.x; this.tz = this.z; }
+  leave() { this.air = true; this.spinV = 0; this.pushing = false; this.airTime = 0; this.tx = this.x; this.tz = this.z; }
   ground(x, z) { return this.f.smoothSurface(x, z, 0.6); }
+  // Leave a mark: two thin lines from skis, one wider trench from a board. Snow is pressed and pushed aside, never lost.
+  carve() {
+    const f = this.f, fx = Math.sin(this.heading), fz = Math.cos(this.heading), wide = this.kind === 'ski', skid = this.brake ? 0.55 : 0;
+    for (const u of skid ? [-0.5, -0.3, -0.1, 0.1, 0.3, 0.5] : wide ? [-0.15, 0.15] : [-0.06, 0.06]) for (const w of [-0.12, 0, 0.12]) {
+      const x = this.x - fz * u + fx * w, z = this.z + fx * u + fz * w; if (!f.inside(x, z)) continue; const k = f.index(x, z), side = Math.sign(this.lean || u) * -1, t = f.index(x - fz * 0.2 * side, z + fx * 0.2 * side), m = Math.min(f.mass[k] * 0.02, 0.003 + Math.abs(this.lean) * 0.006);
+      if (f.loose[k] > 0) f.loose[k] *= 0.72; f.groom[k] = Math.min(f.groom[k], 0.1) * 0.8; if (t !== k) { f.mass[k] -= m; f.mass[t] += m; }
+    }
+    f.touch(f.rect(this.x - 0.9, this.z - 0.9, this.x + 0.9, this.z + 0.9));
+  }
   get speed() { return Math.hypot(this.vx, this.vy, this.vz); }
   step(inp, dt) {
-    const g = 9.81, e = 0.35;
+    const g = 9.81, e = 0.35, G = this.gear; this.tucked = !!inp.tuck; this.grab = !!inp.grab;
     const gx = (this.ground(this.x + e, this.z) - this.ground(this.x - e, this.z)) / (2 * e), gz = (this.ground(this.x, this.z + e) - this.ground(this.x, this.z - e)) / (2 * e);
     const il = 1 / Math.hypot(gx, 1, gz), nx = -gx * il, ny = il, nz = -gz * il;
-    this.lean += (inp.steer - this.lean) * Math.min(1, dt * 6); this.brake = inp.brake ? 1 : 0;
+    this.lean += (inp.steer - this.lean) * Math.min(1, dt * G.edge); this.brake = inp.brake ? 1 : 0;
     if (!this.air) {
       const v = this.speed, k = this.f.index(this.x, this.z), loose = Math.max(0, this.f.loose[k]), bare = this.f.mass[k] < 0.08;
       const an = g * ny; this.vx += nx * an * dt; this.vy += (ny * an - g) * dt; this.vz += nz * an * dt;
-      const drag = (0.05 + loose * 0.09 + (bare ? 0.7 : 0) + this.brake * 0.55 + Math.abs(this.lean) * 0.07) * g * ny + (inp.tuck ? 0.0028 : 0.0042) * v * v, s = Math.max(0, 1 - drag * dt / Math.max(v, 0.5));
+      const drag = (G.glide + loose * G.powder + (bare ? 0.7 : 0) + this.brake * G.scrub + Math.abs(this.lean) * 0.07) * g * ny + (inp.tuck ? G.tuck : 0.0042) * v * v, s = Math.max(0, 1 - drag * dt / Math.max(v, 0.5));
       this.vx *= s; this.vy *= s; this.vz *= s;
-      const a = this.lean * dt * 9 / Math.max(5, v), ca = Math.cos(a), sa = Math.sin(a), vx = this.vx; this.vx = vx * ca + this.vz * sa; this.vz = this.vz * ca - vx * sa;
+      this.pushing = !!(G.push && inp.tuck && !inp.brake && v < 4.5); if (this.pushing) { this.vx += Math.sin(this.heading) * G.push * dt; this.vz += Math.cos(this.heading) * G.push * dt; }
+      this.spin *= Math.exp(-dt * 7);
+      const a = this.lean * dt * G.turn / Math.max(5, v), ca = Math.cos(a), sa = Math.sin(a), vx = this.vx; this.vx = vx * ca + this.vz * sa; this.vz = this.vz * ca - vx * sa;
       const dot = this.vx * nx + this.vy * ny + this.vz * nz; this.vx -= dot * nx; this.vy -= dot * ny; this.vz -= dot * nz;
       // Gravity can't bend the path as fast as the snow falls away: the board leaves the ground.
       if (dot - g * ny * dt > 0.05) { this.vx += dot * nx; this.vy += dot * ny; this.vz += dot * nz; this.leave(); }
-      if (inp.pop) { this.vy += 2.6; this.leave(); }
+      if (inp.pop) { this.vy += G.pop; this.leave(); }
       const rough = Math.abs(this.f.surface(this.x, this.z) - this.ground(this.x, this.z)); this.shake += (Math.min(1, rough * 14) * Math.min(1, v / 9) - this.shake) * Math.min(1, dt * 8);
-      this.f.groom[k] = Math.min(this.f.groom[k], 0.1); this.f.touch(this.f.rect(this.x - 0.3, this.z - 0.3, this.x + 0.3, this.z + 0.3));
-    } else { this.vy -= g * dt; this.airTime += dt; this.shake *= 0.9; this.vx += this.lean * dt * 1.2; }
+      this.carve(v * dt);
+    } else { this.vy -= g * dt; this.airTime += dt; this.shake *= 0.9; this.vx += this.lean * dt * 1.2; this.spinV += (inp.steer * 8.5 - this.spinV) * Math.min(1, dt * 5); this.spin += this.spinV * dt; }
     this.x += this.vx * dt; this.y += this.vy * dt; this.z += this.vz * dt; this.top = Math.max(this.top, this.speed);
     const s = this.ground(this.x, this.z);
     if (this.air) {
@@ -108,6 +125,9 @@ export class Ride {
         const dot = this.vx * nx + this.vy * ny + this.vz * nz, efh = dot < 0 ? dot * dot / (2 * g) * (1 - 0.5 * Math.max(0, this.f.loose[this.f.index(this.x, this.z)])) : 0;   // equivalent fall height
         if (this.airTime > 0.25) { const L = { air: this.airTime, dist: Math.hypot(this.x - this.tx, this.z - this.tz), efh, z: this.z }; this.landings.push(L); if (L.air > this.best.air) this.best = L; this.hit = efh; }
         if (dot < 0) { this.vx -= dot * nx; this.vy -= dot * ny; this.vz -= dot * nz; if (efh > 1.3) { this.vx *= 0.55; this.vz *= 0.55; } }
+        // A spin that comes round to straight rides away clean. Land it sideways and it costs you.
+        const turns = Math.round(this.spin / Math.PI), off = Math.abs(this.spin - turns * Math.PI); this.spun = turns * 180; this.caught = this.airTime > 0.25 && off > 0.85;
+        if (this.caught) { this.vx *= 0.45; this.vz *= 0.45; this.spun = 0; } if (this.airTime > 0.25) this.landings[this.landings.length - 1].spun = Math.abs(this.spun); this.spin -= turns * Math.PI;
         this.air = false; this.airTime = 0; this.y = s;
       }
     } else this.y = s;

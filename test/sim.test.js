@@ -29,13 +29,15 @@ if (part('run')) { // Night one
   const r = new Ride(f, ELK.centre(9), 9); let rt = 0; while (r.z < 222 && rt < 90) { r.step({ steer: Math.max(-1, Math.min(1, (ELK.centre(r.z + 8) - r.x) * 0.25 - r.vx * 0.12)) }, DT); rt += DT; }
   console.log('ride', rt.toFixed(1), 's top', (r.top * 3.6).toFixed(0), 'km/h'); assert(r.z >= 222);
 }
-const testJump = (f, tag) => {
-  const r = new Ride(f, 0, JUMP.dropIn); let rt = 0; while (r.z < 175 && rt < 60) { r.step({ steer: Math.max(-1, Math.min(1, -r.x * 0.4 - r.vx * 0.3)) }, DT); rt += DT; }
+const testJump = (f, tag, kind) => {
+  const r = new Ride(f, 0, JUMP.dropIn, kind); let rt = 0; while (r.z < 175 && rt < 60) { r.step({ steer: Math.max(-1, Math.min(1, -r.x * 0.4 - r.vx * 0.3)) }, DT); rt += DT; }
   console.log(tag, 'landing', r.best, 'top', (r.top * 3.6).toFixed(0)); return r;
 };
 if (part('jump')) { // A perfect takeoff, to check the design itself
   const f = makeField(CINDER); for (let j = 0, k = 0; j < f.nz; j++) for (let i = 0; i < f.nx; i++, k++) { f.loose[k] = 0; f.mass[k] = targetHeight(CINDER, f.ox + (i + .5) * f.c, (j + .5) * f.c) - f.ground[k]; }
-  const r = testJump(f, 'ideal'); assert(r.best.air > 0.6 && r.best.efh < 1.2);
+  for (const kind of ['board', 'ski']) { const before = f.totalSnow(), r = testJump(f, 'ideal ' + kind, kind); assert(r.best.air > 0.6 && r.best.efh < 1.2); near(f.totalSnow(), before, 0.01, 'riding only moves snow'); }
+  // Spins: all the way round lands clean, half a quarter turn short does not
+  for (const [turn, clean] of [[Math.PI * 2, true], [Math.PI * 1.5, false]]) { const r = new Ride(f, 0, JUMP.dropIn); let g = 0; while (!r.landings.length && g++ < 1500) { if (r.air && r.airTime > 0.1 && !r.did) { r.did = 1; r.spin = turn; } r.step({ steer: 0 }, DT); } assert(r.caught === !clean, 'spin landing'); if (clean) assert(r.spun === 360); }
 }
 for (const state of part('jump') ? ['build', 'buried'] : []) {
   const f = makeField(CINDER, state), d = new Drive(f, CINDER, { x: 0, z: state === 'build' ? 64 : 98, park: true }), before = f.totalSnow(); let t = 0, runs = 0;

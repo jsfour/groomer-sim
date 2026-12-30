@@ -57,8 +57,9 @@ export function grainy(material, detail, { size = 1.6, amount = 1, roll = null }
         { vec3 w=abs(normalize(vON)); w*=w; w/=w.x+w.y+w.z; vec3 o=vO; o.yz+=vec2(uRoll,-uRoll);
           vec3 a=grain(o.xz,${size.toFixed(2)},0.)+grain(o.xz,${(size * 4.3).toFixed(2)},.7), b=grain(o.xy,${size.toFixed(2)},0.)+grain(o.xy,${(size * 4.3).toFixed(2)},.7), c=grain(o.zy,${size.toFixed(2)},0.);
           gT=vec3(a.x*w.y+b.x*w.z, b.y*w.z+c.y*w.x, a.y*w.y+c.x*w.x)*${amount.toFixed(2)};
+          gT*=1.-smoothstep(.012,.05,length(fwidth(vO))/${size.toFixed(2)});
           normal=normalize(normal-normalize(normalMatrix*vec3(1.,0.,0.))*gT.x-normalize(normalMatrix*vec3(0.,1.,0.))*gT.y-normalize(normalMatrix*vec3(0.,0.,1.))*gT.z);
-          diffuseColor.rgb*=.93+.1*(a.z*w.y+b.z*w.z); }`).replace('uniform mat4 modelMatrix;', 'uniform mat3 normalMatrix;');
+          diffuseColor.rgb*=.93+.1*(a.z*w.y+b.z*w.z)*(1.-smoothstep(.012,.05,length(fwidth(vO))/${size.toFixed(2)})); }`).replace('uniform mat4 modelMatrix;', 'uniform mat3 normalMatrix;');
   };
   material.customProgramCacheKey = () => 'grainy' + size + amount; return material;
 }
